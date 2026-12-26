@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><e xmlns:soap="urn:three?x=1&amp;y=2" n="0"><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#WithComments"><InclusiveNamespaces xmlns="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="b"/></CanonicalizationMethod><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI="#0"><Transforms><Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/></Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>ayXBxTQJ+8In1qrAAqBnCpem5/T4pVrOx1znBGRsp38=</DigestValue></Reference></SignedInfo><SignatureValue>oRzJKY8tRJWaNlyLykfkyFDe/65swUtllCnoFtdVZ+qPp9NODOcLwwosTeJXBghxXFy7nQ7qV0NI&#13;
+8M/IB6A9sheN+OCp+dcCarUCI2myRkoOk1WLX7kLP99EDW29TdH6Bow0r0b3L4gKD8di3cg5hMac&#13;
+OTtmqr6rXm6wF8XELmvauk2Ij9GaiEz00m6XuIaP/2Jm0NVyUXXl48f/ZhGjw5MDb6S6+wCKDpZs&#13;
+zTRhg3YZvECq37x61sb6Q6ovyPLTzjAtilG4LWQpJil/HnDxnUzpoJHo6pBIo+1tX+E5rsOaX5yl&#13;
+HpywS59/dry9Sc9z48u1RmzwnWHfORAOR0MqKw==</SignatureValue><KeyInfo><X509Data><X509Certificate>MIIDLTCCAhWgAwIBAgIUcDo27HDL406sbMloZmY4Y16rqfcwDQYJKoZIhvcNAQELBQAwLjELMAkG&#13;
+A1UEBhMCSFIxDTALBgNVBAoMBFRlc3QxEDAOBgNVBAMMB1Rlc3QgQ0EwIBcNMjYxMjIyMTc1OTU2&#13;
+WhgPMjEyNjExMjgxNzU5NTZaMC0xCzAJBgNVBAYTAkhSMQ0wCwYDVQQKDARUZXN0MQ8wDQYDVQQD&#13;
+DAZzaWduZXIwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC6nuslzBtWg5bfWjDMju4j&#13;
+LXkHSF5CGmZ5Dy+i4V28FmjiHJ0pRtuW1ZquWJDQ4NhzWqQr7ZyEWe4OGBGec4g7Ph971/FxPGl8&#13;
+7xZvkp6oUaEmDv5MaSZKGQCAC78UOHh25pczLctKWJq3fG4t7NfLSDfSKAcNnI1JvxXsVZbDP3an&#13;
+q0LSthC2NHZjo/XavlQfz6klaOylKefNda9Dt59nqP9QvGIYxnHcY+kZ474efNlG2Eqj/N/qsKzK&#13;
+s7IJ2I9yo1rH6+Mgd8byde1jW6NUgvHX5TYH0ea/zxYvxHUPdwfsGh0Sy6afs1TyAGkmWO5pzhaP&#13;
+Xp6T1yqSwtL96Z3nAgMBAAGjQjBAMB0GA1UdDgQWBBQApJwRvxrJI/OiCwyDk5Flt511RjAfBgNV&#13;
+HSMEGDAWgBRnNKmNP47gg3ER+SUMITDvjy0iyTANBgkqhkiG9w0BAQsFAAOCAQEAamIiTzfoo+n4&#13;
+l3fyysBe8Gz8UBPsfVnKRRvbTEQnWImzb7CbvjA6R6/3fE4/lpTQrbOdXrPRr9bnfuObD8un1pwv&#13;
+xOZodh2cVpzS80K71Szf9m/JuGhhpvkOgfg3ijwa9xvOXdaecIfgDyigUH4wa+6gptxoj6Mh++pk&#13;
+SOpMiU1pdFPnClI+mFkxBTFdR8aQcLUsj8mn+t2N8Zf3PChnpvGZfRhhpeYPVws+DmUddOFIiV4L&#13;
+kA5VwpitQuIFUHf5czTVjGdprSBz7yQKq6k90mWP4ZcokSP9ZMq+GX6xpY6OJ49eWyP8LKd/mhne&#13;
+oTnhSM97viOLT9+BO6n6ZYmcgg==</X509Certificate></X509Data></KeyInfo></Signature></e><?pi?>

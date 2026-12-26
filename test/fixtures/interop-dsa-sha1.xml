@@ -1,0 +1,8 @@
+<r xmlns="urn:r"><a xmlns:x="urn:x" Id="a">Pošiljka <!-- comment --><x:b a="2" z="1"/></a><b64 Id="b">aGVs<c>bG8g
+  d29y</c><!-- aaaa -->bGQ=</b64><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#dsa-sha1"/><Reference URI="#a"><Transforms><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>NLle3lkliMB0p8wznwytJVuJL6DYaYqwpwX0XLWVC14=</DigestValue></Reference></SignedInfo><SignatureValue>lpiWkfDbH0YSCOBXZp9YL46hW6ZFS3IVoHE4CZLVn4O00ofrwgCDqw==</SignatureValue><KeyInfo><KeyValue><DSAKeyValue><P>/X9TgR11EilS30qcLuzk5/YRt1I870QAwx4/gLZRJmlFXUAiUftZPY1Y+r/F9bow9subVWzXgTuA&#13;
+HTRv8mZgt2uZUKWkn5/oBHsQIsJPu6nX/rfGG/g7V+fGqKYVDwT7g/bTxR7DAjVUE1oWkTL2dfOu&#13;
+K2HXKu/yIgMZndFIAcc=</P><Q>l2BQjxUjC8yykrmCouuEC/BYHPU=</Q><G>9+GghdabPd7LvKtcNrhXuXmUr7v6OuqC+VdMCz0HgmdRWVeOutRZT+ZxBxCBgLRJFnEj6EwoFhO3&#13;
+zwkyjMim4TwWeotUfI0o4KOuHiuzpnWRbqN/C/ohNWLx+2J6ASQ7zKTxvqhRkImog9/hWuWfBpKL&#13;
+Zl6Ae1UlZAFMO/7PSSo=</G><Y>OcK5Rm8RPoQNuUwMMK3PacDd6a7Ai0L5meXWtiPIEFTJ5Wavs0D8W3nA7D9VOeZzRs97pPYfxvEn&#13;
+IVppPIwEJrLROnAQU/rJDQdN0XrU+gxYsaHtH3ddESp1B1I1Ouizkjp0dQUJB3bvW7xV/04YdoEV&#13;
+w0V6JSg9m9j8XlghZ0w=</Y></DSAKeyValue></KeyValue></KeyInfo></Signature></r>

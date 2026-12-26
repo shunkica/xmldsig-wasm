@@ -1,0 +1,48 @@
+Don't normalize line breaks in the replacement text of an entity: a carriage return that is still there comes from a character reference.
+Otherwise, "&#13;" in the value of an entity is read as a line feed, except in attribute values.
+
+See https://gitlab.gnome.org/GNOME/libxml2/-/issues/1116. Relies on wasm/parser.c to normalize the literal line breaks in entity values, and on
+external entities being rejected. Not needed any more if "keeps a carriage return that an entity contains" in test/regression/fixed-bugs.test.ts
+passes without it.
+
+--- a/parser.c
++++ b/parser.c
+@@ -4164,7 +4164,8 @@
+ 
+                 inSpace = 1;
+ 
+-                if ((c == 0xD) && (NXT(1) == 0xA))
++                if ((c == 0xD) && (NXT(1) == 0xA) &&
++                    (ctxt->input->entity == NULL))
+                     CUR_PTR++;
+             }
+ 
+@@ -4655,7 +4656,7 @@
+             col = ctxt->input->col;
+         }
+         ctxt->input->cur = in;
+-        if (*in == 0xD) {
++        if ((*in == 0xD) && (ctxt->input->entity == NULL)) {
+             in++;
+             if (*in == 0xA) {
+                 ctxt->input->cur = in;
+@@ -5059,7 +5060,7 @@
+ 	    in++;
+ 	    ctxt->input->line++; ctxt->input->col = 1;
+ 	}
+-	if (*in == 0xD) {
++	if ((*in == 0xD) && (ctxt->input->entity == NULL)) {
+ 	    in++;
+ 	    if (*in == 0xA) {
+ 		ctxt->input->cur = in;
+--- a/parserInternals.c
++++ b/parserInternals.c
+@@ -947,7 +947,7 @@
+              *   literal #xD, an XML processor must pass to the application
+              *   the single character #xA.
+              */
+-            if (c == '\r') {
++            if ((c == '\r') && (ctxt->input->entity == NULL)) {
+                 /*
+                  * TODO: This function shouldn't change the 'cur' pointer
+                  * as side effect, but the NEXTL macro in parser.c relies

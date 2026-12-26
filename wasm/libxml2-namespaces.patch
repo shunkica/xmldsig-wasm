@@ -1,0 +1,20 @@
+Don't count a namespace again that takes the place of one that went out of scope. Otherwise, the hash table grows with the number of
+declarations in the document, by about 40 bytes for each.
+
+See https://gitlab.gnome.org/GNOME/libxml2/-/issues/726. Not needed any more if "takes the same memory however many namespaces are declared"
+in test/performance/memory.test.ts passes without it.
+
+--- a/parser.c
++++ b/parser.c
+@@ -1822,9 +1822,10 @@
+         bucket = &newHash[index];
+     }
+ 
++    if (bucket->hashValue == 0)
++        ctxt->nsdb->hashElems++;
+     bucket->hashValue = hashValue;
+     bucket->index = ctxt->nsNr;
+-    ctxt->nsdb->hashElems++;
+     oldIndex = INT_MAX;
+ 
+ populate_entry:

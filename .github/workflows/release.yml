@@ -1,0 +1,39 @@
+name: Release
+
+# npm trusts this file by its name, so publishing needs no token: https://docs.npmjs.com/trusted-publishers
+on:
+    push:
+        tags: ["v*"]
+
+permissions:
+    contents: read
+
+jobs:
+    # Gitea runs the workflows in .github too
+    test:
+        if: github.server_url == 'https://github.com'
+        uses: ./.github/workflows/ci.yml
+
+    publish:
+        if: github.server_url == 'https://github.com'
+        needs: test
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            # proves to npm and in the provenance which workflow this is
+            id-token: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "24"
+                  registry-url: https://registry.npmjs.org
+                  # what is published doesn't come from a cache
+                  package-manager-cache: false
+            - name: Check that the tag is the version in package.json
+              run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+            # no scripts of dependencies run where the identity can be used
+            - run: npm ci --ignore-scripts
+            # also builds; without the option, npm would only log it if there can't be any provenance
+            # a version such as 1.0.0-rc.1 is only installed by those who ask for it, with xmldsig-wasm@next
+            - run: npm publish --provenance ${{ contains(github.ref_name, '-') && '--tag next' || '' }}

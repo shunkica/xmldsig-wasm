@@ -1,0 +1,119 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    # for release.yml
+    workflow_call:
+
+permissions:
+    contents: read
+
+jobs:
+    test:
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                # the oldest supported ones, and the latest
+                node: ["22.23.4", "24.22.1", "26.12.1", "24", "26"]
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: ${{ matrix.node }}
+            # for test/interop/java.test.ts
+            - uses: actions/setup-java@v6
+              with:
+                  distribution: temurin
+                  java-version: "25"
+            - run: npm ci
+            - run: npm run typecheck
+            # the same tests, which also have to run all of src in one of the versions
+            - run: npm run ${{ matrix.node == '24' && 'coverage' || 'test' }}
+
+    java:
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                # the oldest one that is still in use, and the latest
+                java: ["8", "25"]
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "24"
+            - uses: actions/setup-java@v6
+              with:
+                  distribution: temurin
+                  java-version: ${{ matrix.java }}
+            - run: npm ci
+            - run: node --test test/interop/java.test.ts
+
+    xmlsec1:
+        runs-on: ubuntu-latest
+        # Debian 13 has xmlsec1 1.2, which the test needs
+        container: node:24-trixie
+        steps:
+            - uses: actions/checkout@v7
+            - run: apt-get update
+            - run: apt-get install --yes xmlsec1
+            - run: xmlsec1 --version
+            - run: npm ci
+            - run: node --test test/interop/xmlsec.test.ts
+              env:
+                  REQUIRE_XMLSEC1: "true"
+
+    lint:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "24"
+            - run: npm ci
+            - run: npm run format:check
+            - run: npm run lint
+
+    browsers:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "24"
+            - run: npm ci
+            - run: npx playwright install --with-deps chromium firefox webkit
+            - run: npm run test:browser
+
+    wasm:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "24"
+            # for test/interop/java.test.ts
+            - uses: actions/setup-java@v6
+              with:
+                  distribution: temurin
+                  java-version: "25"
+            - name: Install Emscripten
+              run: |
+                  version=$(sed -n 's/^emscripten=//p' wasm/build.sh)
+                  git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+                  "$RUNNER_TEMP/emsdk/emsdk" install "$version"
+                  "$RUNNER_TEMP/emsdk/emsdk" activate "$version"
+                  sudo apt-get update
+                  sudo apt-get install --yes cmake ninja-build
+            - name: Check that src/libxml2.wasm is what its source builds
+              run: |
+                  source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+                  wasm/build.sh
+                  git diff --exit-code --stat -- src/libxml2.wasm
+            - name: Check that the tests run all of its own code
+              run: |
+                  source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+                  npm run coverage:wasm

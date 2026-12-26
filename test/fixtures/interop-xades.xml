@@ -1,0 +1,55 @@
+<efis:EvidentirajERacunZahtjev xmlns:efis="http://www.porezna-uprava.gov.hr/fin/2024/types/eFiskalizacija" efis:id="cfa9dd33-9d9a-4a2a-8ef0-dd65fe476d8b">
+  <efis:Zaglavlje>
+    <efis:datumVrijemeSlanja>2026-06-26T12:00:00.0000</efis:datumVrijemeSlanja>
+    <efis:vrstaERacuna>I</efis:vrstaERacuna>
+  </efis:Zaglavlje>
+  <efis:ERacun>
+    <efis:brojDokumenta>5-P1-1</efis:brojDokumenta>
+    <efis:datumIzdavanja>2026-05-01</efis:datumIzdavanja>
+    <efis:vrstaDokumenta>380</efis:vrstaDokumenta>
+    <efis:valutaERacuna>EUR</efis:valutaERacuna>
+    <efis:datumDospijecaPlacanja>2026-05-31</efis:datumDospijecaPlacanja>
+    <efis:vrstaPoslovnogProcesa>P1</efis:vrstaPoslovnogProcesa>
+    <efis:Izdavatelj>
+      <efis:ime>TVRTKA A</efis:ime>
+      <efis:oibPorezniBroj>00000000001</efis:oibPorezniBroj>
+      <efis:oibOperatera>99999999994</efis:oibOperatera>
+    </efis:Izdavatelj>
+    <efis:Primatelj>
+      <efis:ime>Tvrtka B</efis:ime>
+      <efis:oibPorezniBroj>11111111119</efis:oibPorezniBroj>
+    </efis:Primatelj>
+    <efis:PrijenosSredstava>
+      <efis:identifikatorRacunaZaPlacanje>HRXXXXXXXXXXXXXXXX</efis:identifikatorRacunaZaPlacanje>
+    </efis:PrijenosSredstava>
+    <efis:DokumentUkupanIznos>
+      <efis:neto>100.00</efis:neto>
+      <efis:iznosBezPdv>100.00</efis:iznosBezPdv>
+      <efis:pdv>25.00</efis:pdv>
+      <efis:iznosSPdv>125.00</efis:iznosSPdv>
+      <efis:iznosKojiDospijevaZaPlacanje>125.00</efis:iznosKojiDospijevaZaPlacanje>
+    </efis:DokumentUkupanIznos>
+    <efis:RaspodjelaPdv>
+      <efis:kategorijaPdv>S</efis:kategorijaPdv>
+      <efis:oporeziviIznos>100.00</efis:oporeziviIznos>
+      <efis:iznosPoreza>25.00</efis:iznosPoreza>
+      <efis:stopa>25</efis:stopa>
+    </efis:RaspodjelaPdv>
+    <efis:StavkaERacuna>
+      <efis:kolicina>1.000</efis:kolicina>
+      <efis:jedinicaMjere>H87</efis:jedinicaMjere>
+      <efis:neto>100.00</efis:neto>
+      <efis:artiklNetoCijena>100.000000</efis:artiklNetoCijena>
+      <efis:artiklOsnovnaKolicina>1.000</efis:artiklOsnovnaKolicina>
+      <efis:artiklJedinicaMjereZaOsnovnuKolicinu>H87</efis:artiklJedinicaMjereZaOsnovnuKolicinu>
+      <efis:artiklKategorijaPdv>S</efis:artiklKategorijaPdv>
+      <efis:artiklStopaPdv>25</efis:artiklStopaPdv>
+      <efis:artiklNaziv>Proizvod</efis:artiklNaziv>
+      <efis:ArtiklIdentifikatorKlasifikacija>
+        <efis:identifikatorKlasifikacije>62.90.90</efis:identifikatorKlasifikacije>
+        <efis:identifikatorSheme>CG</efis:identifikatorSheme>
+      </efis:ArtiklIdentifikatorKlasifikacija>
+    </efis:StavkaERacuna>
+    <efis:indikatorKopije>false</efis:indikatorKopije>
+  </efis:ERacun>
+<ds:Signature Id="Sig-00febe66-9f1c-47d9-8d3e-5f84f21f62f9" xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#cfa9dd33-9d9a-4a2a-8ef0-dd65fe476d8b"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>Y40nVxcvJe0No5i0v8XuJ93iR2RR57TCqxsf90mYEqM=</ds:DigestValue></ds:Reference><ds:Reference URI="#xades-65cce7c6-2750-4c56-bbb5-fc0b66d67e01" Type="http://uri.etsi.org/01903#SignedProperties"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>JTrGQ7O5U6kTEsY3j7of1MzZQujtm58vTBriEQ8kZfI=</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>G679zOd2VQoRJ2VNOQS8BlOfM3ojhsIedo/+Zu/U6LVm/mDfn5K2Ojeq89cYP+YQTIVnpkTsr0aZlL3jdgTM2pfs3eDqeAHefDdLxFYlyCX/mvSHYMssj4fMtNeWn6iz72pxgd/sVR4/MWxWFi4HCJpTMDy5eyM9MgencRpAIE1IIsXlM2+RzbLvDupN2uBs1Umbi7ndDPlP+XAd8mkOp8Y5LA5jYU7Yyur1kvWC4Dl1AUDkBY3UJD7z/2Q4wsAx5jUnYN9OLF9ilc0KzWGpU9vUc707IAaU+mJOIvYm3FfyLf9tuY2A9FtEnMOOycylivTQT2WBcPAMhG+U5ufLtw==</ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIDLTCCAhWgAwIBAgIUcDo27HDL406sbMloZmY4Y16rqfcwDQYJKoZIhvcNAQELBQAwLjELMAkGA1UEBhMCSFIxDTALBgNVBAoMBFRlc3QxEDAOBgNVBAMMB1Rlc3QgQ0EwIBcNMjYxMjIyMTc1OTU2WhgPMjEyNjExMjgxNzU5NTZaMC0xCzAJBgNVBAYTAkhSMQ0wCwYDVQQKDARUZXN0MQ8wDQYDVQQDDAZzaWduZXIwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC6nuslzBtWg5bfWjDMju4jLXkHSF5CGmZ5Dy+i4V28FmjiHJ0pRtuW1ZquWJDQ4NhzWqQr7ZyEWe4OGBGec4g7Ph971/FxPGl87xZvkp6oUaEmDv5MaSZKGQCAC78UOHh25pczLctKWJq3fG4t7NfLSDfSKAcNnI1JvxXsVZbDP3anq0LSthC2NHZjo/XavlQfz6klaOylKefNda9Dt59nqP9QvGIYxnHcY+kZ474efNlG2Eqj/N/qsKzKs7IJ2I9yo1rH6+Mgd8byde1jW6NUgvHX5TYH0ea/zxYvxHUPdwfsGh0Sy6afs1TyAGkmWO5pzhaPXp6T1yqSwtL96Z3nAgMBAAGjQjBAMB0GA1UdDgQWBBQApJwRvxrJI/OiCwyDk5Flt511RjAfBgNVHSMEGDAWgBRnNKmNP47gg3ER+SUMITDvjy0iyTANBgkqhkiG9w0BAQsFAAOCAQEAamIiTzfoo+n4l3fyysBe8Gz8UBPsfVnKRRvbTEQnWImzb7CbvjA6R6/3fE4/lpTQrbOdXrPRr9bnfuObD8un1pwvxOZodh2cVpzS80K71Szf9m/JuGhhpvkOgfg3ijwa9xvOXdaecIfgDyigUH4wa+6gptxoj6Mh++pkSOpMiU1pdFPnClI+mFkxBTFdR8aQcLUsj8mn+t2N8Zf3PChnpvGZfRhhpeYPVws+DmUddOFIiV4LkA5VwpitQuIFUHf5czTVjGdprSBz7yQKq6k90mWP4ZcokSP9ZMq+GX6xpY6OJ49eWyP8LKd/mhneoTnhSM97viOLT9+BO6n6ZYmcgg==</ds:X509Certificate></ds:X509Data></ds:KeyInfo><ds:Object><xades:QualifyingProperties xmlns:xades="http://uri.etsi.org/01903/v1.3.2#" Target="#Sig-00febe66-9f1c-47d9-8d3e-5f84f21f62f9"><xades:SignedProperties Id="xades-65cce7c6-2750-4c56-bbb5-fc0b66d67e01"><xades:SignedSignatureProperties><xades:SigningTime>2026-12-22T18:07:08.556Z</xades:SigningTime><xades:SigningCertificateV2><xades:Cert><xades:CertDigest><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>SSUPB/YTY2q1Y0ZYuZC6vvzeQlpG8y/I8FBtpscLz4s=</ds:DigestValue></xades:CertDigest></xades:Cert></xades:SigningCertificateV2></xades:SignedSignatureProperties></xades:SignedProperties></xades:QualifyingProperties></ds:Object></ds:Signature></efis:EvidentirajERacunZahtjev>

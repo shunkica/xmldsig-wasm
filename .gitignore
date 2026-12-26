@@ -1,0 +1,6 @@
+/.idea/
+/bench/
+/coverage/
+/dist/
+/node_modules/
+/test-results/

@@ -1,0 +1,34 @@
+<r xmlns="urn:r"><a xmlns:x="urn:x" Id="a">Pošiljka <!-- comment --><x:b a="2" z="1"/></a><b64 Id="b">aGVs<c>bG8g
+  d29y</c><!-- aaaa -->bGQ=</b64><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI="#a"><Transforms><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>NLle3lkliMB0p8wznwytJVuJL6DYaYqwpwX0XLWVC14=</DigestValue></Reference></SignedInfo><SignatureValue>PsmaHohW6FKRVIsI8oVkPO9Vcg0Arp7MYLv/MKnMMm1gmwyb8MkhHF6Uzz1fYbE33B2uIZA3W1Ty&#13;
+jUBkYzrXFAA9AiGb9tEmPkLpx1Pzxtv/rRbKn/ZJdcF3TnK7c7ReXZFc+JqmRiTOSyMdifBFGOzw&#13;
+B5Peq9r8IBQrKYUO3eIZwSliuRHk/dYhN6lNUsG8jzy1ucw5w23OrRvf1k/f9batqM/jps1UGmjw&#13;
+1+Ah5aryj5rteRPC9RLWpWQT1cvDDleRpX+cfyCHb65FqQuDtE4RhNLhJPOJUGRNrYmzgODFPOE3&#13;
+vPUudqhGMmZuKiVPOWTqNCPFhepe/ZG9zwJPfQ==</SignatureValue><KeyInfo><X509Data><X509Certificate>MIIDPzCCAiegAwIBAgIUGNEK9jYKl7l9H2FoBJ9o8islrakwDQYJKoZIhvcNAQELBQAwLjELMAkG&#13;
+A1UEBhMCSFIxDTALBgNVBAoMBFRlc3QxEDAOBgNVBAMMB1Rlc3QgQ0EwIBcNMjYxMjIyMTc1OTU2&#13;
+WhgPMjEyNjExMjgxNzU5NTZaMC4xCzAJBgNVBAYTAkhSMQ0wCwYDVQQKDARUZXN0MRAwDgYDVQQD&#13;
+DAdUZXN0IENBMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0k9TwEeCYV6mX5ltlIC7&#13;
+AA9XM49gaCIBEfC3sBNXGRjElLBUUg3OSeTnUI6ZRAj2/ZmLBFQThxkRHTDHGdn7CwctSAleCGYX&#13;
+Dy0L3K9LZI0X17MCGaf2Lihrn3D/B+bhzOlIERXwtsYp5S9JozQln/nH5fqN4GGx/S13F0iIH0J1&#13;
+dgkQRI79ksn2dkAsfA+myHOy6ZHmJz8K00dnAXvQ8R/IN2XoRUbLz2GeLIU/gTMRO6gvlpNIYjyS&#13;
+FMm8Tisaoq6zJa1dhhW8TglMIbaNXACMNSdeD7m+7KRU4IuF98pgh4lOMxr9QCcPP7i9LD+pYrcs&#13;
+TLsZV5TMg0Ajsk4vSQIDAQABo1MwUTAdBgNVHQ4EFgQUZzSpjT+O4INxEfklDCEw748tIskwHwYD&#13;
+VR0jBBgwFoAUZzSpjT+O4INxEfklDCEw748tIskwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0B&#13;
+AQsFAAOCAQEArNZSDIpqbVjBFAb9nFBKdK3DGCuKyPym/mEuKmQwrcI08TOuJpWKS2AmcxboEH5q&#13;
+3C//ZK/RmLDZIUhwRRZk3wGawXBe6J0ckz3ai06oEohPON+ppSH/ELY+bhYQjKLUsKTaf2XyvdWh&#13;
+7e5bQTK9iDk/6KkQXSgl53ioB4p2GhHWAZpPnu30HwAclzLf5v94REnGPPUsMFghdVsetptZAjUQ&#13;
+esRsXxAcONRroAsUwd3+ONqkqdpD/wL8vTd8LSoKVMGSnMaPbalcbi6gOhU3W1zWiG8ESrIpQeG3&#13;
+AaTjn3G4KrU+nVc3/tLe0Ut1/nCcbep3LQQ6k6t5Y2v7IaqM+Q==</X509Certificate><X509Certificate>MIIDLTCCAhWgAwIBAgIUcDo27HDL406sbMloZmY4Y16rqfcwDQYJKoZIhvcNAQELBQAwLjELMAkG&#13;
+A1UEBhMCSFIxDTALBgNVBAoMBFRlc3QxEDAOBgNVBAMMB1Rlc3QgQ0EwIBcNMjYxMjIyMTc1OTU2&#13;
+WhgPMjEyNjExMjgxNzU5NTZaMC0xCzAJBgNVBAYTAkhSMQ0wCwYDVQQKDARUZXN0MQ8wDQYDVQQD&#13;
+DAZzaWduZXIwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC6nuslzBtWg5bfWjDMju4j&#13;
+LXkHSF5CGmZ5Dy+i4V28FmjiHJ0pRtuW1ZquWJDQ4NhzWqQr7ZyEWe4OGBGec4g7Ph971/FxPGl8&#13;
+7xZvkp6oUaEmDv5MaSZKGQCAC78UOHh25pczLctKWJq3fG4t7NfLSDfSKAcNnI1JvxXsVZbDP3an&#13;
+q0LSthC2NHZjo/XavlQfz6klaOylKefNda9Dt59nqP9QvGIYxnHcY+kZ474efNlG2Eqj/N/qsKzK&#13;
+s7IJ2I9yo1rH6+Mgd8byde1jW6NUgvHX5TYH0ea/zxYvxHUPdwfsGh0Sy6afs1TyAGkmWO5pzhaP&#13;
+Xp6T1yqSwtL96Z3nAgMBAAGjQjBAMB0GA1UdDgQWBBQApJwRvxrJI/OiCwyDk5Flt511RjAfBgNV&#13;
+HSMEGDAWgBRnNKmNP47gg3ER+SUMITDvjy0iyTANBgkqhkiG9w0BAQsFAAOCAQEAamIiTzfoo+n4&#13;
+l3fyysBe8Gz8UBPsfVnKRRvbTEQnWImzb7CbvjA6R6/3fE4/lpTQrbOdXrPRr9bnfuObD8un1pwv&#13;
+xOZodh2cVpzS80K71Szf9m/JuGhhpvkOgfg3ijwa9xvOXdaecIfgDyigUH4wa+6gptxoj6Mh++pk&#13;
+SOpMiU1pdFPnClI+mFkxBTFdR8aQcLUsj8mn+t2N8Zf3PChnpvGZfRhhpeYPVws+DmUddOFIiV4L&#13;
+kA5VwpitQuIFUHf5czTVjGdprSBz7yQKq6k90mWP4ZcokSP9ZMq+GX6xpY6OJ49eWyP8LKd/mhne&#13;
+oTnhSM97viOLT9+BO6n6ZYmcgg==</X509Certificate></X509Data></KeyInfo></Signature></r>

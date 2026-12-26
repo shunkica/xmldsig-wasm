@@ -1,0 +1,95 @@
+// Limits for certificates.
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import * as web from "../../src/browser.ts";
+import { DerSequence } from "../../src/der.ts";
+import { SIGNATURE, signXml, Verifier } from "../../src/index.ts";
+import { certificateBytes, createCertificate, der, rsaKey } from "../support/certificate.ts";
+import { caCertificate, enveloped, replace, signerCertificate, signerKey, verify } from "../support/helpers.ts";
+import { caOf, ec, issued, problemIn, problemOf, rsa, signedWithCertificate, toPem, trusts, UNTRUSTED } from "../support/issuing.ts";
+
+describe("large certificates", () => {
+    // Has to be the first test of the file: maxRSS is the peak of the process, so it would hide what is taken after another test took more.
+    test("doesn't take the memory for all extensions of a certificate that only names a CA", () => {
+        // OpenSSL copies the name of the issuer for each of these, which are relative to it
+        const point = Buffer.of(0x30, 4, 0xa0, 2, 0xa1, 0);
+        const distributionPoints = Buffer.alloc(point.length * 10_000, point);
+        const certificate = createCertificate({ ...issued, issuer: `CA${" ".repeat(10_000)}`, distributionPoints });
+        const xml = signedWithCertificate(certificate);
+        const key = { trustedCertificates: [caOf(ec)] };
+        const before = process.resourceUsage().maxRSS;
+        assert.equal(problemOf(xml, { key }), UNTRUSTED);
+        const taken = process.resourceUsage().maxRSS - before;
+        assert.ok(taken < 50 * 1024, `${taken} KB for a document of ${xml.length} bytes`);
+    });
+
+    // node:crypto takes 25 seconds for the details of a key with an exponent of 160 KB
+    test("doesn't read a certificate with an exponent that no key has", async () => {
+        const signed = signXml("<r/>", enveloped);
+        for (const type of ["rsa", "rsa-pss"] as const) {
+            for (const algorithm of [SIGNATURE.RSA_SHA256, SIGNATURE.RSA_PSS_SHA256]) {
+                const verifyWith = async (exponentSize: number) => {
+                    const { raw } = createCertificate({ publicKey: rsaKey(type, exponentSize) });
+                    const certificate = `<X509Certificate>${raw.toString("base64")}</X509Certificate>`;
+                    const xml = replace(signed, /<X509Certificate>.*<\/X509Certificate>/s, certificate).replace(SIGNATURE.RSA_SHA256, algorithm);
+                    const keys = [{ trustedCertificates: toPem(caCertificate) }, { acceptAnyCertificate: true } as const];
+                    const inBrowsers = await Promise.all(keys.map(key => web.verifyXml(xml, { key })));
+                    return [...keys.map(key => verify(xml, key)), ...inBrowsers.map(result => (result.valid ? "valid" : result.error.message))];
+                };
+                for (const message of await verifyWith(160_000)) {
+                    assert.match(message as string, /X509Certificate has a key that isn't supported: it is too large/);
+                }
+                for (const message of await verifyWith(256)) {
+                    assert.doesNotMatch(message as string, /too large/);
+                }
+            }
+        }
+    });
+});
+
+describe("what is only read once", () => {
+    test("only checks the size of a trusted key once, and not for each document", context => {
+        // a certificate of its own, since the checked keys are kept for the whole process
+        const trusted = createCertificate({ publicKey: signerCertificate.publicKey, subject: "signer" });
+        const exportKey = context.mock.method(trusted.publicKey, "export");
+        const verifier = new Verifier({ key: { trustedCertificates: [trusted] } });
+        const signed = signXml("<r/>", { ...enveloped, keyInfo: { keyValue: true } });
+        for (let document = 0; document < 3; document++) {
+            assert.ok(verifier.verifyXml(signed).valid);
+        }
+        assert.equal(exportKey.mock.callCount(), 1);
+    });
+
+    test("only reads the signature of a certificate once in browsers, and not for each CA with the name of its issuer", async context => {
+        const size = 1000;
+        const extension = ["551d11", der(0x30)] as const;
+        const extensions = Array.from({ length: size }, () => extension);
+        const good = { ...issued, issuerKey: rsa.privateKey, signature: "RSA_SHA256", extensions } as const;
+        // found out at the end
+        const malformed = { ...good, extensions: [...extensions, ["", der(0x30)] as const] };
+        // counts all calls in the process
+        const take = context.mock.method(DerSequence.prototype, "take");
+        for (const [details, expected] of [
+            [good, "valid"],
+            [malformed, UNTRUSTED]
+        ] as const) {
+            const signed = await web.signXml("<r/>", {
+                privateKey: signerKey,
+                keyInfo: { certificates: [certificateBytes(details)] }
+            });
+            const counts: number[] = [];
+            for (const count of [1, 5]) {
+                // the last one is the issuer
+                const cas = Array.from({ length: count }, (_, i) => caOf(i === count - 1 ? rsa : ec, { serialNumber: i + 1 }));
+                const verifier = new web.Verifier({ key: trusts(...cas) });
+                // imports the keys
+                await verifier.verifyXml(signed);
+                take.mock.resetCalls();
+                assert.equal(problemIn(await verifier.verifyXml(signed)), expected);
+                counts.push(take.mock.callCount());
+            }
+            assert.ok(counts[0] > size, `${counts}`);
+            assert.ok(counts[1] - counts[0] < size, `${counts}`);
+        }
+    });
+});
