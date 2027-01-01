@@ -1,12 +1,13 @@
-// Verifies with each function that can, and compares what they say.
+// Signs and verifies with each function that can, and compares what they say.
 import assert from "node:assert/strict";
+import type { X509Certificate } from "node:crypto";
 import { test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { verifyXml, verifyXmlAsync, verifyXmlStream } from "../../src/index.ts";
-import type { VerifyOptions, VerifyResult } from "../../src/index.ts";
+import { signXml, signXmlAsync, signXmlStream, verifyXml, verifyXmlAsync, verifyXmlStream } from "../../src/index.ts";
+import type { SignOptions, VerifyOptions, VerifyResult } from "../../src/index.ts";
 import { WorkerPool } from "../../src/pool.ts";
 import { hmacKey } from "./by-hand.ts";
-import { outcome, readAll, streamOf } from "./helpers.ts";
+import { idAttributes, outcome, readAll, streamOf } from "./helpers.ts";
 
 /** What any of the functions gives: they differ in how they give the signed content. */
 export type AnyResult = VerifyResult<Uint8Array | Promise<Uint8Array> | AsyncIterable<Uint8Array>> | web.VerifyResult;
@@ -15,6 +16,22 @@ export const pool = new WorkerPool({ maxWorkers: 1 });
 
 // otherwise the process of a test file wouldn't end
 test.after(() => pool.close());
+
+/** The ways to sign, with a key that all of them take. Browsers get the certificates in DER. */
+export function waysToSign(xml: string, options: SignOptions): [name: string, run: () => Promise<string>][] {
+    const certificates = options.keyInfo?.certificates?.map(certificate => new Uint8Array((certificate as X509Certificate).raw));
+    const forWeb = { ...options, keyInfo: options.keyInfo && { ...options.keyInfo, certificates } } as web.SignOptions;
+    return [
+        ["signXml", async () => signXml(xml, options)],
+        ["signXmlAsync", () => signXmlAsync(xml, options)],
+        ["signXmlStream", () => readAll(signXmlStream(streamOf(xml, 7), options))],
+        ["WorkerPool", () => pool.signXml(xml, options)],
+        ["in browsers", () => web.signXml(xml, forWeb)]
+    ];
+}
+
+/** What all of them give. */
+export const signEverywhere = (xml: string, options: SignOptions): Promise<string[]> => Promise.all(waysToSign(xml, options).map(([, run]) => run()));
 
 /** What each function for Node.js gives. A pool can't look up keys. */
 export const nodeResultsOf = async (xml: string, options: VerifyOptions) => [
@@ -58,7 +75,7 @@ export async function verifyEverywhere(
             }))
         );
     };
-    const [first, ...others] = await resultsOf(xml, { key: hmacKey, ...options });
+    const [first, ...others] = await resultsOf(xml, { key: hmacKey, idAttributes, ...options });
     const expected = await read(first);
     for (const result of others) {
         assert.deepEqual(await read(result), expected);
@@ -73,7 +90,7 @@ export async function outcomes(
     options: Omit<web.VerifyOptions, "key"> = {},
     chunkSize = 100
 ): Promise<(string[] | string)[]> {
-    const all = { ...options, key } as VerifyOptions & web.VerifyOptions;
+    const all = { idAttributes, ...options, key } as VerifyOptions & web.VerifyOptions;
     const results = [verifyXml(xml, all), await verifyXmlStream(streamOf(xml, chunkSize), all), await web.verifyXml(xml, all)];
     return results.map(result => outcome(result as VerifyResult<unknown>));
 }

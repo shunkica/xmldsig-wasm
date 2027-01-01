@@ -8,7 +8,7 @@ import type { KnownKey, SignOptions, VerifyOptions } from "../../src/index.ts";
 import { certificateBytes, createCertificate, der } from "../support/certificate.ts";
 import { withOtherSignedInfo } from "../support/documents.ts";
 import { pool } from "../support/everywhere.ts";
-import { certificateOf, enveloped, fixture, publicPem, signerCertificate, signerPem } from "../support/helpers.ts";
+import { certificateOf, enveloped, fixture, publicPem, signerCertificate, signerPem, idAttributes } from "../support/helpers.ts";
 import {
     caOf,
     checkBoth,
@@ -65,10 +65,10 @@ describe("certificates and their CA", () => {
             assert.equal(await codeOf(signed, { publicKey, validAt: new Date(certificate.validFrom) }), "valid", name);
             // the other forms, which only Node.js takes
             for (const publicKey of [certificate, certificate.raw, Buffer.from(certificate.toString())]) {
-                assert.match(problemOf(signed, { key: { publicKey } }), /^CERTIFICATE_PERIOD: The signing certificate /, name);
+                assert.match(problemOf(signed, { key: { publicKey }, idAttributes }), /^CERTIFICATE_PERIOD: The signing certificate /, name);
             }
         }
-        const result = verifyXml(signed, { key: { publicKey: signerCertificate } });
+        const result = verifyXml(signed, { key: { publicKey: signerCertificate }, idAttributes });
         assert.equal(result.valid && result.certificate, signerCertificate);
     });
 
@@ -156,7 +156,7 @@ describe("dates", () => {
             ["2015-01-01T00:00:00Z", /^valid$/],
             ["2015-01-01T00:00:01Z", /The CA of the signing certificate expired on Jan {2}1 00:00:00 2015 GMT$/]
         ] as const) {
-            assert.match(problemOf(signed, { key: { trustedCertificates: [ca], validAt: new Date(validAt) } }), expected, validAt);
+            assert.match(problemOf(signed, { key: { trustedCertificates: [ca], validAt: new Date(validAt) }, idAttributes }), expected, validAt);
         }
 
         const { validFrom, validTo } = certificateOf("expired");
@@ -180,14 +180,17 @@ describe("dates", () => {
             const certificate = issuedBy(rsa, "RSA_SHA256", { validTo: longAgo });
             const signed = signedWithCertificate(certificate);
             const key = { trustedCertificates: [certificate] };
-            assert.equal(problemOf(signed, { key }), `CERTIFICATE_PERIOD: The signing certificate expired on ${text}`);
+            assert.equal(problemOf(signed, { key, idAttributes }), `CERTIFICATE_PERIOD: The signing certificate expired on ${text}`);
             const oldCa = { trustedCertificates: [caOf(rsa, { validTo: longAgo })] };
-            assert.equal(problemOf(signedByCa, { key: oldCa }), `CERTIFICATE_PERIOD: The CA of the signing certificate expired on ${text}`);
+            assert.equal(
+                problemOf(signedByCa, { key: oldCa, idAttributes }),
+                `CERTIFICATE_PERIOD: The CA of the signing certificate expired on ${text}`
+            );
             // browsers can't read such a date
-            assert.match(problemIn(await web.verifyXml(signed, { key: trusts(caOf(rsa)) })), /Invalid certificate date/);
+            assert.match(problemIn(await web.verifyXml(signed, { key: trusts(caOf(rsa)), idAttributes })), /Invalid certificate date/);
 
             const early = createCertificate({ ...issued, validFrom: longAgo });
-            assert.equal(problemOf(signedWithCertificate(early), { key: { trustedCertificates: [early] } }), "valid", year);
+            assert.equal(problemOf(signedWithCertificate(early), { key: { trustedCertificates: [early] }, idAttributes }), "valid", year);
         }
     });
 
@@ -222,7 +225,7 @@ describe("dates", () => {
             [GENERALIZED_TIME, "20990101000000"],
             [GENERALIZED_TIME, "20990101000000.5Z"]
         ] as const) {
-            assert.match(problemIn(await web.verifyXml(signedUntil(type, text), { key })), /Invalid certificate date/, text);
+            assert.match(problemIn(await web.verifyXml(signedUntil(type, text), { key, idAttributes })), /Invalid certificate date/, text);
         }
     });
 
@@ -232,7 +235,7 @@ describe("dates", () => {
             [{ validFrom: "20210229000000Z" }, /^CERTIFICATE_PERIOD: .* not valid before Bad time value$/]
         ] as const) {
             const certificate = createCertificate({ ...issued, ...dates });
-            assert.match(problemOf(signedWithCertificate(certificate), { key: { trustedCertificates: [certificate] } }), expected);
+            assert.match(problemOf(signedWithCertificate(certificate), { key: { trustedCertificates: [certificate] }, idAttributes }), expected);
         }
     });
 });
@@ -291,8 +294,8 @@ describe("options that can't be used", () => {
             [{ trustedCertificates, validAt: new Date(), checkValidity: false }, /validAt has no effect if checkValidity is false/],
             [{ findKey: () => ({ trustedCertificates, validAt: "2020-01-01" }) }, /validAt has to be a valid Date/]
         ] as unknown as [KnownKey, RegExp][]) {
-            assert.throws(() => verifyXml(signed, { key }), message);
-            await assert.rejects(web.verifyXml(signed, { key: key as web.KnownKey }), message);
+            assert.throws(() => verifyXml(signed, { key, idAttributes }), message);
+            await assert.rejects(web.verifyXml(signed, { key: key as web.KnownKey, idAttributes }), message);
         }
         await checkBoth([["undefined", signed, { trustedCertificates, validAt: undefined }, "valid"]]);
     });

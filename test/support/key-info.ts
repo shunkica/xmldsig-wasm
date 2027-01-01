@@ -2,14 +2,16 @@
 import type { X509Certificate } from "node:crypto";
 import { NAMESPACES, signXml } from "../../src/index.ts";
 import type { KeyInfoDetails, SigningKey, SignOptions } from "../../src/index.ts";
-import { certificateOf, rootReferences, signerKey } from "./helpers.ts";
+import { certificateOf, idAttributes, rootReferences, signerKey } from "./helpers.ts";
 
 export const otherCertificate = certificateOf("other");
 
-export const signWithKeyInfo = (key: SigningKey, keyInfo: SignOptions["keyInfo"]) => signXml("<r/>", { ...key, keyInfo, references: rootReferences });
+export const signWithKeyInfo = (key: SigningKey, keyInfo: SignOptions["keyInfo"]) =>
+    signXml("<r/>", { ...key, keyInfo, references: rootReferences, idAttributes });
 
-/** Signed with the key of `signerCertificate`, whatever KeyInfo says. */
-export const signedWithKeyInfo = (xml: string) => signWithKeyInfo({ privateKey: signerKey }, { xml });
+/** Signed with the key of `signerCertificate`, whatever KeyInfo says, and however much. */
+export const signedWithKeyInfo = (xml: string) =>
+    signXml("<r/>", { privateKey: signerKey, keyInfo: { xml }, references: rootReferences, idAttributes, limits: { maxCertificates: Infinity } });
 
 /** What `findKey` gets if KeyInfo says nothing. */
 export const noDetails: KeyInfoDetails = {
@@ -19,6 +21,7 @@ export const noDetails: KeyInfoDetails = {
     subjectNames: [],
     subjectKeyIds: [],
     thumbprints: [],
+    digests: [],
     keyValue: undefined
 };
 
@@ -29,6 +32,19 @@ const textOf = (content: Content) => (typeof content === "string" ? content : co
 
 export const x509Data = (...contents: Content[]) =>
     `<X509Data>${contents.map(content => `<X509Certificate>${textOf(content)}</X509Certificate>`).join("")}</X509Data>`;
+
+/** For what identifies a certificate. */
+export const inX509Data = (...contents: string[]) => `<X509Data>${contents.join("")}</X509Data>`;
+
+export const issuerSerial = (serialNumber: string, issuerName = "CN=Test CA") =>
+    inX509Data(
+        `<X509IssuerSerial><X509IssuerName>${issuerName}</X509IssuerName><X509SerialNumber>${serialNumber}</X509SerialNumber></X509IssuerSerial>`
+    );
+
+export const ski = (value: Uint8Array) => inX509Data(`<X509SKI>${Buffer.from(value).toString("base64")}</X509SKI>`);
+
+export const digest = (algorithm: string, value: string, namespace: string = NAMESPACES.dsig11) =>
+    inX509Data(`<d:X509Digest xmlns:d="${namespace}" Algorithm="${algorithm}">${value}</d:X509Digest>`);
 
 export function rsaKeyValue({ publicKey }: X509Certificate): string {
     const { n, e } = publicKey.export({ format: "jwk" });

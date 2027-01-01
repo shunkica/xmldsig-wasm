@@ -378,7 +378,7 @@ describe("examples of the W3C", () => {
         // 2.1
         const elem1 = '<n1:elem1 xmlns:n1="http://b.example">content</n1:elem1>';
         const pdu1 = `<n0:pdu xmlns:n0="http://a.example">${elem1}</n0:pdu>`;
-        const elem1Only = { element: { localName: "elem1" } };
+        const elem1Only = { element: { localName: "elem1", namespaceUri: "http://b.example" } };
         assert.equal(canonicalize(elem1, C14N), elem1);
         assert.equal(canonicalize(pdu1, C14N, [], elem1Only), '<n1:elem1 xmlns:n0="http://a.example" xmlns:n1="http://b.example">content</n1:elem1>');
         assert.equal(canonicalize(pdu1, EXCLUSIVE_C14N, [], elem1Only), elem1);
@@ -387,7 +387,7 @@ describe("examples of the W3C", () => {
         const elem2 = '<n1:elem2 xmlns:n1="http://example.net" xml:lang="en"><n3:stuff xmlns:n3="ftp://example.org"/></n1:elem2>';
         const local = `<n0:local xmlns:n0="foo:bar" xmlns:n3="ftp://example.org">${elem2}</n0:local>`;
         const pdu2 = `<n2:pdu xmlns:n1="http://example.com" xmlns:n2="http://foo.example" xml:lang="fr" xml:space="retain">${elem2}</n2:pdu>`;
-        const elem2Only = { element: { localName: "elem2" } };
+        const elem2Only = { element: { localName: "elem2", namespaceUri: "http://example.net" } };
         assert.equal(
             canonicalize(local, C14N, [], elem2Only),
             '<n1:elem2 xmlns:n0="foo:bar" xmlns:n1="http://example.net" xmlns:n3="ftp://example.org" xml:lang="en"><n3:stuff></n3:stuff></n1:elem2>'

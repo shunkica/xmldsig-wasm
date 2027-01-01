@@ -22,11 +22,13 @@ import {
     EXCLUSIVE_C14N as algorithm,
     MB,
     readAll,
+    replace,
     secret,
     signerPem,
     signStream,
     streamOf,
-    verify
+    verify,
+    idAttributes
 } from "../support/helpers.ts";
 import { problemIn, trusts } from "../support/issuing.ts";
 import { many, manyNamespaces, referencesTo, tooComplex, tooMuchMemory } from "../support/limits.ts";
@@ -132,6 +134,7 @@ describe("numbers of references, transforms and certificates", () => {
         optionsFor: (count: number) => ({
             privateKey,
             references: referencesTo(1, [algorithm]),
+            idAttributes,
             keyInfo: { certificates: Array<string>(count).fill(signerPem) }
         }),
         key,
@@ -141,14 +144,14 @@ describe("numbers of references, transforms and certificates", () => {
     const cases = [
         {
             name: "maxReferences",
-            optionsFor: (count: number) => ({ secret, references: Array(count).fill(referencesTo(1, [algorithm])[0]) }),
+            optionsFor: (count: number) => ({ secret, references: Array(count).fill(referencesTo(1, [algorithm])[0]), idAttributes }),
             key: hmacKey,
             limit: 100,
             message: (limit: number) => `SignedInfo has more than ${limit} references`
         },
         {
             name: "maxTransforms",
-            optionsFor: (count: number) => ({ secret, references: referencesTo(1, Array(count).fill(algorithm)) }),
+            optionsFor: (count: number) => ({ secret, references: referencesTo(1, Array(count).fill(algorithm)), idAttributes }),
             key: hmacKey,
             limit: 100,
             message: (limit: number) => `A Reference has more than ${limit} transforms`
@@ -168,7 +171,7 @@ describe("numbers of references, transforms and certificates", () => {
             assert.equal(await verifyEverywhere(signed, { key }), message(limit));
             assert.equal(await verifyEverywhere(signed, { key, limits: { [name]: limit } }), message(limit));
             for (const raised of [limit + 1, Infinity]) {
-                await assertValid(signed, { key, limits: { [name]: raised } });
+                await assertValid(signed, { key, idAttributes, limits: { [name]: raised } });
             }
             assert.equal(await verifyEverywhere(signXml(xml, optionsFor(3)), { key, limits: { [name]: 2 } }), message(2));
         });
@@ -182,16 +185,26 @@ describe("numbers of references, transforms and certificates", () => {
             assert.equal((await list(signed, { limits }))[0].keyInfo.certificates.length, 21);
         }
         const findKey = ({ certificates }: { certificates: unknown[] }) => (certificates.length === 21 ? { publicKey: signerPem } : undefined);
-        assert.ok(Array.isArray(await verifyEverywhere(signed, { key: { findKey }, limits })));
+        assert.ok(Array.isArray(await verifyEverywhere(signed, { key: { findKey }, limits, idAttributes })));
     });
 
     test("charges the budget for the certificates that there are", () => {
         // SignedInfo has about 1 MB, so 100 times would be too much
-        const long = { secret, references: [{ ...referencesTo(1, [algorithm])[0], type: `urn:${"x".repeat(MB)}` }] };
-        assert.ok(verifyXml(signXml(xml, long), { key: hmacKey, limits: { maxCertificates: Infinity } }).valid);
+        const long = { secret, references: [{ ...referencesTo(1, [algorithm])[0], type: `urn:${"x".repeat(MB)}` }], idAttributes };
+        assert.ok(verifyXml(signXml(xml, long), { key: hmacKey, limits: { maxCertificates: Infinity }, idAttributes }).valid);
         const { references } = long;
         const signed = signXml(xml, { ...manyCertificates.optionsFor(200), references, limits: { maxCertificates: 200 } });
         assert.match(verify(signed, key, { limits: { maxCertificates: 200 } }) as string, tooComplex);
+        // the same for the signature value, which Web Crypto copies each time
+        for (const [count, expected] of [
+            [20, /The signature value doesn't match/],
+            [200, tooComplex]
+        ] as const) {
+            const limits = { maxCertificates: count };
+            const short = signXml(xml, { ...manyCertificates.optionsFor(count), limits });
+            const large = replace(short, "<SignatureValue>", `<SignatureValue>${"A".repeat(2 * MB)}`);
+            assert.match(verify(large, key, { limits }) as string, expected);
+        }
     });
 });
 
@@ -201,13 +214,13 @@ describe("budget", () => {
     // the last test sees every budget of the other functions, but not those in the threads of a pool
     test("can be switched off, also in a pool", async () => {
         const xml = `<r${manyNamespaces(5000)}>${many(100, i => `<a Id="i${i}"/>`)}</r>`;
-        const options = { secret, references: referencesTo(100, [CANONICALIZATION.C14N]) };
+        const options = { secret, references: referencesTo(100, [CANONICALIZATION.C14N]), idAttributes };
         assert.throws(() => signXml(xml, { ...options, limits: { budget: true } }), tooComplex);
         const signed = signXml(xml, { ...options, limits });
         assert.equal(await pool.signXml(xml, { ...options, limits }), signed);
         assert.equal(await readAll(pool.signXmlStream(streamOf(xml), { ...options, limits })), signed);
         assert.match(verifyHmac(signed) as string, tooComplex);
-        const verifying = { key: hmacKey, limits };
+        const verifying = { key: hmacKey, limits, idAttributes };
         for (const result of [
             verifyXml(signed, verifying),
             await pool.verifyXml(signed, verifying),
@@ -219,12 +232,12 @@ describe("budget", () => {
 
     test("also counts what browsers buffer", async () => {
         const xml = `<r><a Id="i0">${"x".repeat(2 * MB)}</a></r>`;
-        const options = { secret, references: Array(60).fill(referencesTo(1, [algorithm])[0]) };
+        const options = { secret, references: Array(60).fill(referencesTo(1, [algorithm])[0]), idAttributes };
         const signed = signXml(xml, options);
         await assert.rejects(web.signXml(xml, options), tooMuchMemory);
         assert.equal(await web.signXml(xml, { ...options, limits }), signed);
-        assert.match(problemIn(await web.verifyXml(signed, { key: hmacKey })), tooMuchMemory);
-        assert.ok((await web.verifyXml(signed, { key: hmacKey, limits })).valid);
+        assert.match(problemIn(await web.verifyXml(signed, { key: hmacKey, idAttributes })), tooMuchMemory);
+        assert.ok((await web.verifyXml(signed, { key: hmacKey, limits, idAttributes })).valid);
     });
 
     test("is off for everything that a document needs", async t => {
@@ -238,9 +251,16 @@ describe("budget", () => {
                 seen.set(this, Reflect.get(this, "work") === Infinity && Reflect.get(this, "memory") === Infinity);
             });
         }
-        const xml = '<!DOCTYPE r [<!ENTITY e "x">]><r xml:lang="en"><a Id="i0">&e;</a></r>';
+        const xml = '<!DOCTYPE r [<!ENTITY e "x">]><r xml:lang="en"><a>&e;</a></r>';
         const options = { allowDtd: true, limits };
-        const signing = { secret, references: referencesTo(1, [algorithm]), keyInfo: { xml: "<KeyName>n</KeyName>" }, objects: ["<o/>"], ...options };
+        const signing = {
+            secret,
+            // not with idAttributes, which are checked with a budget of their own
+            references: [{ target: "document" }, { target: { id: "o" } }] satisfies SignOptions["references"],
+            keyInfo: { xml: "<KeyName>n</KeyName>" },
+            objects: [{ xml: "<o/>", id: "o" }],
+            ...options
+        };
         for (const sign of signers) {
             assert.ok(Array.isArray(await verifyEverywhere(await sign(xml, signing), options)));
         }

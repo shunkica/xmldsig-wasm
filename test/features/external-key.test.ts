@@ -1,31 +1,25 @@
 // Signing with a key that only a function can use, such as one on a smart card.
 import assert from "node:assert/strict";
-import { constants, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { createPrivateKey, createPublicKey, sign } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
 import { SIGNATURE, Signer, signXml, signXmlAsync, signXmlStream, verifyXml, XmlParseError, XmlSignatureError } from "../../src/index.ts";
 import type { AsyncSignOptions, ExternalKey, SignatureRequest, SignatureUri } from "../../src/index.ts";
 import { der } from "../support/certificate.ts";
+import { device, nodeName } from "../support/device.ts";
 import { pool } from "../support/everywhere.ts";
-import { fixture, pemOf, readAll, rootReferences as references, signerCertificate, signerKey, signerPem, streamOf } from "../support/helpers.ts";
-
-const nodeName = (hash: string) => hash.toLowerCase().replace("-", "");
-
-/** Stands in for a device that holds the key. @param requests gets those to sign */
-function device(pem: string, dsaEncoding: "ieee-p1363" | "der" = "ieee-p1363", requests: SignatureRequest[] = []) {
-    const key = createPrivateKey(pem);
-    return {
-        publicKey: createPublicKey(key),
-        dsaEncoding,
-        async sign(data: Uint8Array, request: SignatureRequest) {
-            requests.push(request);
-            await new Promise(resolve => setTimeout(resolve, 1));
-            const padding = request.algorithm.includes("MGF1") ? constants.RSA_PKCS1_PSS_PADDING : undefined;
-            return sign(nodeName(request.hash), data, { key, dsaEncoding, padding, saltLength: padding && constants.RSA_PSS_SALTLEN_DIGEST });
-        }
-    } satisfies ExternalKey;
-}
+import {
+    fixture,
+    pemOf,
+    readAll,
+    rootReferences as references,
+    signerCertificate,
+    signerKey,
+    signerPem,
+    streamOf,
+    idAttributes
+} from "../support/helpers.ts";
 
 describe("signing", () => {
     test("signs with a key that only a function can use", async () => {
@@ -41,13 +35,13 @@ describe("signing", () => {
                 const requests: SignatureRequest[] = [];
                 const key = device(fixture(`${name}.key.pem`), dsaEncoding, requests);
                 const { publicKey } = key;
-                const options: AsyncSignOptions = { ...key, signatureAlgorithm, references, keyInfo: { keyValue: true } };
+                const options: AsyncSignOptions = { ...key, signatureAlgorithm, references, keyInfo: { keyValue: true }, idAttributes };
                 const signed = await signXmlAsync("<r/>", options);
-                assert.ok(verifyXml(signed, { key: { trustedKeys: [publicKey] } }).valid, name);
+                assert.ok(verifyXml(signed, { key: { trustedKeys: [publicKey] }, idAttributes }).valid, name);
                 const streamed = await readAll(signXmlStream(streamOf("<r/>"), options));
-                assert.ok(verifyXml(streamed, { key: { publicKey } }).valid, name);
+                assert.ok(verifyXml(streamed, { key: { publicKey }, idAttributes }).valid, name);
                 const fromWeb = await web.signXml("<r/>", { ...options, publicKey: pemOf(publicKey) } as web.SignOptions);
-                assert.ok(verifyXml(fromWeb, { key: { trustedKeys: [publicKey] } }).valid, name);
+                assert.ok(verifyXml(fromWeb, { key: { trustedKeys: [publicKey] }, idAttributes }).valid, name);
                 assert.deepEqual(
                     requests.map(request => request.hash),
                     [hash, hash, hash]
@@ -59,19 +53,20 @@ describe("signing", () => {
     test("takes the public key in a certificate, and gives the same signature as with the private key", async () => {
         const { sign } = device(signerKey);
         const xml = '<r Id="a"/>';
-        const options = { references, keyInfo: { certificates: [signerCertificate] } };
+        const options = { references, keyInfo: { certificates: [signerCertificate] }, idAttributes };
         const expected = signXml(xml, { ...options, privateKey: signerKey });
         assert.equal(await signXmlAsync(xml, { ...options, publicKey: signerCertificate, sign }), expected);
         assert.equal(await signXmlAsync(xml, { ...options, privateKey: signerKey }), expected);
         const spki = new Uint8Array(signerCertificate.publicKey.export({ format: "der", type: "spki" }));
         const publicKey = await crypto.subtle.importKey("spki", spki, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, true, ["verify"]);
-        assert.equal(await web.signXml(xml, { references, publicKey, sign, keyInfo: { certificates: [signerPem] } }), expected);
+        assert.equal(await web.signXml(xml, { references, publicKey, sign, keyInfo: { certificates: [signerPem] }, idAttributes }), expected);
     });
 
     test("calls the function as a method of the options", async () => {
         class Card {
             readonly #key = createPrivateKey(signerKey);
             readonly references = references;
+            readonly idAttributes = idAttributes;
             get publicKey() {
                 return signerPem;
             }
@@ -80,7 +75,7 @@ describe("signing", () => {
             }
         }
         const xml = '<r Id="a"/>';
-        const expected = signXml(xml, { privateKey: signerKey, references });
+        const expected = signXml(xml, { privateKey: signerKey, references, idAttributes });
         const card = new Card();
         assert.equal(await signXmlAsync(xml, card), expected);
         assert.equal(await new Signer(card).signXmlAsync(xml, { references }), expected);
@@ -100,11 +95,12 @@ describe("signing", () => {
             sign(data: Uint8Array, request: SignatureRequest) {
                 bytes.fill(0x20);
                 return sign(data, request);
-            }
+            },
+            idAttributes
         };
         const signed = await signXmlAsync(bytes, options);
         assert.match(signed, /^<r Id="[^"]+">one</);
-        assert.ok(verifyXml(signed, { key: { publicKey } }).valid);
+        assert.ok(verifyXml(signed, { key: { publicKey }, idAttributes }).valid);
     });
 });
 
@@ -116,6 +112,7 @@ describe("signature values", () => {
             const signer = new Signer({
                 publicKey: key.publicKey,
                 dsaEncoding: "der",
+                idAttributes,
                 async sign(data, request) {
                     let value: Uint8Array;
                     do {
@@ -127,7 +124,7 @@ describe("signature values", () => {
             });
             // each of another length: with and without the zero that keeps a number positive, and for P-521 also with a shorter number
             for (let i = 0; i < 3; i++) {
-                assert.ok(verifyXml(await signer.signXmlAsync("<r/>", { references }), { key: { publicKey: key.publicKey } }).valid);
+                assert.ok(verifyXml(await signer.signXmlAsync("<r/>", { references }), { key: { publicKey: key.publicKey }, idAttributes }).valid);
             }
         }
     });
@@ -144,6 +141,7 @@ describe("signature values", () => {
         ] as [string, (r: Uint8Array, s: Uint8Array) => Buffer][]) {
             const options = {
                 references,
+                idAttributes,
                 dsaEncoding: "der" as const,
                 async sign(data: Uint8Array, request: SignatureRequest) {
                     let value: Buffer;
@@ -153,8 +151,11 @@ describe("signature values", () => {
                     return encode(value.subarray(0, 32), value.subarray(32));
                 }
             };
-            assert.ok(verifyXml(await signXmlAsync("<r/>", { ...options, publicKey }), { key: { publicKey } }).valid, what);
-            assert.ok(verifyXml(await web.signXml("<r/>", { ...options, publicKey: pemOf(publicKey) }), { key: { publicKey } }).valid, what);
+            assert.ok(verifyXml(await signXmlAsync("<r/>", { ...options, publicKey }), { key: { publicKey }, idAttributes }).valid, what);
+            assert.ok(
+                verifyXml(await web.signXml("<r/>", { ...options, publicKey: pemOf(publicKey) }), { key: { publicKey }, idAttributes }).valid,
+                what
+            );
         }
     });
 
@@ -190,9 +191,9 @@ describe("signature values", () => {
             )
         ] as [ExternalKey & { publicKey: KeyObject }, RegExp][]) {
             const matches = (error: unknown) => error instanceof XmlSignatureError && message.test(error.message);
-            await assert.rejects(signXmlAsync("<r/>", { ...key, references }), matches);
-            await assert.rejects(readAll(signXmlStream(streamOf("<r/>"), { ...key, references })), matches);
-            await assert.rejects(web.signXml("<r/>", { ...key, publicKey: pemOf(key.publicKey), references }), matches);
+            await assert.rejects(signXmlAsync("<r/>", { ...key, references, idAttributes }), matches);
+            await assert.rejects(readAll(signXmlStream(streamOf("<r/>"), { ...key, references, idAttributes })), matches);
+            await assert.rejects(web.signXml("<r/>", { ...key, publicKey: pemOf(key.publicKey), references, idAttributes }), matches);
         }
         const changing = {
             publicKey: rsa.publicKey,
@@ -200,7 +201,8 @@ describe("signature values", () => {
             sign(data: Uint8Array, request: SignatureRequest) {
                 data.fill(0);
                 return rsa.sign(data, request);
-            }
+            },
+            idAttributes
         };
         await assert.rejects(signXmlAsync("<r/>", changing), notASignature);
     });
@@ -209,7 +211,7 @@ describe("signature values", () => {
 describe("errors", () => {
     test("passes on errors of the function", async () => {
         const failure = new Error("the card was removed");
-        const options = { publicKey: signerCertificate, sign: () => Promise.reject(failure), references };
+        const options = { publicKey: signerCertificate, sign: () => Promise.reject(failure), references, idAttributes };
         await assert.rejects(signXmlAsync("<r/>", options), error => error === failure);
         await assert.rejects(readAll(signXmlStream(streamOf("<r/>"), options)), error => error === failure);
     });
@@ -228,27 +230,30 @@ describe("errors", () => {
             [{ publicKey, sign, privateKey: signerKey }, notOne],
             [{ publicKey, sign, dsaEncoding: "asn1" }, /^TypeError: dsaEncoding has to be "ieee-p1363" or "der"$/]
         ] as const) {
-            await assert.rejects(signXmlAsync("<r/>", { ...key, references } as never), message);
+            await assert.rejects(signXmlAsync("<r/>", { ...key, references, idAttributes } as never), message);
             const inPem = "publicKey" in key ? { ...key, publicKey: pemOf(publicKey) } : key;
-            await assert.rejects(web.signXml("<r/>", { ...inPem, references } as never), message);
+            await assert.rejects(web.signXml("<r/>", { ...inPem, references, idAttributes } as never), message);
         }
     });
 
     test("checks the algorithm and the key before the function is called", async () => {
         const sign = () => assert.fail("was called");
         const { publicKey } = signerCertificate;
-        assert.throws(() => new Signer({ publicKey, sign, signatureAlgorithm: SIGNATURE.ECDSA_SHA256 }), /needs an EC key, not rsa/);
+        assert.throws(() => new Signer({ publicKey, sign, signatureAlgorithm: SIGNATURE.ECDSA_SHA256, idAttributes }), /needs an EC key, not rsa/);
         const weak = createPublicKey(fixture("rsa-1024.key.pem"));
-        assert.throws(() => new Signer({ publicKey: weak, sign }), /at least 2048 bits, not 1024/);
-        await assert.rejects(web.signXml("<r/>", { publicKey: pemOf(weak), sign, references }), /at least 2048 bits/);
-        await assert.rejects(signXmlAsync("<r>", { publicKey, sign, references }), XmlParseError);
+        assert.throws(() => new Signer({ publicKey: weak, sign, idAttributes }), /at least 2048 bits, not 1024/);
+        await assert.rejects(web.signXml("<r/>", { publicKey: pemOf(weak), sign, references, idAttributes }), /at least 2048 bits/);
+        await assert.rejects(signXmlAsync("<r>", { publicKey, sign, references, idAttributes }), XmlParseError);
     });
 
     test("refuses a function where it can't be waited for or sent to", async () => {
         const key = device(signerKey);
-        assert.throws(() => signXml("<r/>", { ...key, references } as never), /use signXmlAsync/);
+        assert.throws(() => signXml("<r/>", { ...key, references, idAttributes } as never), /use signXmlAsync/);
         assert.throws(() => new Signer(key).signXml("<r/>", { references }), /use signXmlAsync/);
-        await assert.rejects(pool.signXml("<r/>", { ...key, references } as never), /can't be sent to a worker/);
-        await assert.rejects(readAll(pool.signXmlStream(streamOf("<r/>"), { ...key, references } as never)), /can't be sent to a worker/);
+        await assert.rejects(pool.signXml("<r/>", { ...key, references, idAttributes } as never), /can't be sent to a worker/);
+        await assert.rejects(
+            readAll(pool.signXmlStream(streamOf("<r/>"), { ...key, references, idAttributes } as never)),
+            /can't be sent to a worker/
+        );
     });
 });

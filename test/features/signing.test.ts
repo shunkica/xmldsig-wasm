@@ -2,10 +2,20 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { CANONICALIZATION, NAMESPACES, Signer, signXml, signXmlStream, verifyXml, XmlParseError, XmlSignatureError } from "../../src/index.ts";
+import {
+    ANY_NAMESPACE,
+    CANONICALIZATION,
+    NAMESPACES,
+    Signer,
+    signXml,
+    signXmlStream,
+    verifyXml,
+    XmlParseError,
+    XmlSignatureError
+} from "../../src/index.ts";
 import { PIECE_SIZE } from "../../src/xml-parser.ts";
 import type { ReferenceOptions, SignOptions, TransformUri } from "../../src/index.ts";
-import { signBoth, withReference } from "../support/documents.ts";
+import { refusesToSign, signBoth, withReference } from "../support/documents.ts";
 import {
     enveloped,
     ENVELOPED_SIGNATURE,
@@ -16,7 +26,8 @@ import {
     streamOf,
     trusted,
     verify,
-    withoutSignature
+    withoutSignature,
+    idAttributes
 } from "../support/helpers.ts";
 
 const XML = `<r xmlns="urn:r" Id="1"><a>x</a><b/></r>`;
@@ -25,7 +36,7 @@ const key = { publicKey: signerCertificate };
 
 describe("defaults", () => {
     const xml = '<r Id="r"><a Id="a" xmlns:x="urn:x"><x:b/></a></r>';
-    const options = { privateKey: signerKey, id: "s" };
+    const options = { privateKey: signerKey, id: "s", idAttributes };
     const signed = (target: ReferenceOptions["target"], transforms?: TransformUri[]) =>
         signXml(xml, { ...options, references: [{ target, transforms }] });
 
@@ -51,7 +62,8 @@ describe("defaults", () => {
     test("takes options that are a constant", () => {
         const constant = {
             privateKey: signerKey,
-            references: [{ target: { id: "a" }, transforms: [EXCLUSIVE_C14N], inclusiveNamespaces: ["x"] }]
+            references: [{ target: { id: "a" }, transforms: [EXCLUSIVE_C14N], inclusiveNamespaces: ["x"] }],
+            idAttributes
         } as const;
         assert.deepEqual(verify(signXml(xml, constant), key), ["r/a"]);
     });
@@ -60,7 +72,7 @@ describe("defaults", () => {
 describe("location", () => {
     test("puts the signature into the document, which stays as it is", async () => {
         const at = (element: "a" | "root", position: "append" | "prepend" | "before" | "after") =>
-            ({ element: element === "root" ? element : { localName: element }, position }) as const;
+            ({ element: element === "root" ? element : { localName: element, namespaceUri: ANY_NAMESPACE }, position }) as const;
         const wide = "<p:a xmlns:p='urn:😀' b='>'>š€😀</p:a >";
         const long = "š".repeat(50_000);
         for (const [xml, location, expected] of [
@@ -115,12 +127,41 @@ describe("location", () => {
     });
 
     test("refuses a location outside of the document element, or that isn't there", () => {
-        const place = (localName: string, position: "append" | "before" | "after", namespaceUri?: string) => () =>
-            signXml(XML, { ...enveloped, location: { element: { localName, namespaceUri }, position } });
+        const place =
+            (localName: string, position: "append" | "before" | "after", namespaceUri: string | null = "urn:r") =>
+            () =>
+                signXml(XML, { ...enveloped, location: { element: { localName, namespaceUri }, position } });
         assert.throws(place("r", "before"), /outside the document element/);
         assert.throws(place("r", "after"), /outside the document element/);
-        assert.throws(place("c", "append"), /doesn't contain the location of the signature: an element c$/);
+        assert.throws(place("c", "append"), /doesn't contain the location of the signature: an element \{urn:r\}c$/);
+        assert.throws(place("r", "append", null), /doesn't contain the location of the signature: an element r without a namespace$/);
         assert.throws(place("r", "append", "urn:x"), /doesn't contain the location of the signature: an element \{urn:x\}r$/);
+    });
+
+    test("refuses a location that isn't unique, also in any namespace", async () => {
+        const options = { privateKey: signerKey, id: "s", idAttributes: ["Id"] };
+        const xml = '<r xmlns:p="urn:p"><a p:Id="x"/><a Id="x"/><b Id="y"/><b Id="y"/><c/><p:c/></r>';
+        const at = (element: NonNullable<SignOptions["location"]>["element"]): SignOptions => ({
+            ...options,
+            location: { element, position: "append" }
+        });
+        for (const signed of await signBoth(xml, at({ localName: "c", namespaceUri: "urn:p" }))) {
+            assert.match(signed, /<c\/><p:c><Signature .*<\/Signature><\/p:c><\/r>$/);
+        }
+        for (const signed of await signBoth(xml, at({ localName: "c", namespaceUri: null }))) {
+            assert.match(signed, /<c><Signature .*<\/Signature><\/c><p:c\/><\/r>$/);
+        }
+        for (const signed of await signBoth(xml, at({ id: "x" }))) {
+            assert.match(signed, /<a p:Id="x"\/><a Id="x"><Signature .*<\/Signature><\/a><b Id="y"\/>/);
+        }
+        for (const [element, description] of [
+            [{ id: "y" }, 'an element with the ID "y"'],
+            [{ localName: "b", namespaceUri: null }, "an element b without a namespace"],
+            [{ localName: "c", namespaceUri: ANY_NAMESPACE }, "an element c in any namespace"]
+        ] as const) {
+            const message = `The location of the signature is ambiguous, there is more than one: ${description}`;
+            await refusesToSign(xml, at(element), { name: "XmlSignatureError", message });
+        }
     });
 
     test("puts the signature into a string, wherever that is divided", () => {
@@ -176,7 +217,7 @@ describe("KeyInfo and Object", () => {
 
     test("only puts XML into the signature that is well-formed on its own", async () => {
         const xml = '<r xmlns:q="urn:q"><a>1</a></r>';
-        const base = { privateKey: signerKey, ...withReference({ localName: "a" }) };
+        const base = { privateKey: signerKey, ...withReference({ localName: "a", namespaceUri: null }), idAttributes };
         const outOf = (name: string) => `</${name}></Signature><evil/><Signature xmlns="urn:x"><${name}>`;
         for (const [options, name] of [
             [{ objects: [outOf("Object")] }, "objects[0]"],
@@ -219,8 +260,8 @@ describe("refusals", () => {
             [XML, withReference("root"), /needs the enveloped-signature transform: the document element/],
             [XML, withReference("document"), /needs the enveloped-signature transform: the document/],
             [XML, withReference({ id: "2" }), /doesn't contain what is to be signed: an element with the ID "2"/],
-            ["<r><a/><a/></r>", withReference({ localName: "a" }), /ambiguous, there is more than one: an element a/],
-            [XML, withReference({ localName: "X509Data" }), /X509Data in the signature has no ID/],
+            ["<r><a/><a/></r>", withReference({ localName: "a", namespaceUri: null }), /ambiguous, there is more than one: an element a/],
+            [XML, withReference({ localName: "X509Data", namespaceUri: NAMESPACES.ds }), /X509Data in the signature has no ID/],
             [XML, { signatureAlgorithm: "urn:unknown" as never }, /Unsupported signature algorithm: urn:unknown/]
         ] as [string, Partial<SignOptions>, RegExp][]) {
             assert.throws(() => signXml(xml, { ...enveloped, ...options }), { name: "XmlSignatureError", message });

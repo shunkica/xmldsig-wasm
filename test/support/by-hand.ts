@@ -58,12 +58,16 @@ export const handMade = ({
 
 /** Gives the only Signature in this the value that is right for its SignedInfo. */
 export function resign(xml: string, inclusiveNamespaces: string[] = []): string {
-    const octets = canonicalizeXml(xml, { algorithm: EXCLUSIVE_C14N, element: { localName: "SignedInfo" }, inclusiveNamespaces });
+    const octets = canonicalizeXml(xml, {
+        algorithm: EXCLUSIVE_C14N,
+        element: { localName: "SignedInfo", namespaceUri: NAMESPACES.ds },
+        inclusiveNamespaces
+    });
     return xml.replace(/(<(?:ds:)?SignatureValue>)[^<]*/, (_, tag: string) => tag + hmac(octets).toString("base64"));
 }
 
-/** `transforms` are algorithms, or whole elements, and `signed` is what is digested. */
-export type Reference = { uri: string; transforms?: string[]; signed: string | Uint8Array };
+/** `transforms` are algorithms, or whole elements, and `signed` is what is digested. Without a `uri`, it has none. */
+export type Reference = { uri: string | undefined; transforms?: string[]; signed: string | Uint8Array };
 
 /** A Signature with these references. */
 export function signatureWith(...references: Reference[]): string {
@@ -72,7 +76,7 @@ export function signatureWith(...references: Reference[]): string {
             .map(transform => (transform.startsWith("<") ? transform : `<Transform Algorithm="${transform}"></Transform>`))
             .join("");
         return (
-            `<Reference URI="${uri}">${chain && `<Transforms>${chain}</Transforms>`}<DigestMethod Algorithm="${DIGEST.SHA256}"></DigestMethod>` +
+            `<Reference${uri === undefined ? "" : ` URI="${uri}"`}>${chain && `<Transforms>${chain}</Transforms>`}<DigestMethod Algorithm="${DIGEST.SHA256}"></DigestMethod>` +
             `<DigestValue>${sha256(signed)}</DigestValue></Reference>`
         );
     });

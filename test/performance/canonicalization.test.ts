@@ -6,7 +6,7 @@ import type { CanonicalizationUri } from "../../src/index.ts";
 import { hmacKey, resigned, verifyHmac } from "../support/by-hand.ts";
 import { signatureIn } from "../support/documents.ts";
 import { outcomes } from "../support/everywhere.ts";
-import { canonicalize, MB, readAll, secret, streamOf } from "../support/helpers.ts";
+import { canonicalize, MB, readAll, secret, streamOf, idAttributes } from "../support/helpers.ts";
 import { inMemoryAndStreamed, many, manyNamespaces, referencesTo, tooComplex } from "../support/limits.ts";
 
 const { C14N, C14N_11, EXCLUSIVE_C14N } = CANONICALIZATION;
@@ -33,7 +33,8 @@ describe("limit of work", () => {
             signXml(`<r>${unchanged}<s/></r>`, {
                 secret,
                 references: referencesTo(references, algorithms),
-                location: { element: { localName: "s" }, position: "append" }
+                location: { element: { localName: "s", namespaceUri: null }, position: "append" },
+                idAttributes
             });
         // needs no key: the signature only covers the elements
         const added = `<b${namespaces}>${elements}</b>`;
@@ -52,12 +53,16 @@ describe("limit of work", () => {
             // one element has all of the IDs
             exclusive.replace(unchanged, `<a${many(references, i => ` xmlns:n${i}="u:${i}" n${i}:Id="i${i}"`)} q='${quotes}'/>`)
         ]) {
-            assert.match(verifyHmac(xml) as string, tooComplex);
+            const ofOne = Array.from({ length: references }, (_, i) => ({ localName: "Id", namespaceUri: `u:${i}` }));
+            assert.match(verifyHmac(xml, { idAttributes: ["Id", ...ofOne] }) as string, tooComplex);
         }
         for (const actual of await outcomes(signed.replace(unchanged, added), hmacKey, {}, 64 * 1024)) {
             assert.match(actual as string, tooComplex);
         }
-        assert.throws(() => signXml(signed.replace(unchanged, added), { secret, references: referencesTo(references, [C14N]) }), tooComplex);
+        assert.throws(
+            () => signXml(signed.replace(unchanged, added), { secret, references: referencesTo(references, [C14N]), idAttributes }),
+            tooComplex
+        );
         const fewer = `<b${manyNamespaces(2000)}>${elements}</b>`;
         assert.match(verifyHmac(signed.replace(unchanged, fewer)) as string, /was changed/);
         // inherits nothing
@@ -70,7 +75,11 @@ describe("limit of work", () => {
         // 6 bytes become 2 KB for each reference
         const content = `<b xmlns:p="u:${"x".repeat(2000)}">${"<p:c/>".repeat(100_000)}</b>`;
         const nest = (count: number) => elements(count).replaceAll("/>", ">") + content + "</a>".repeat(count);
-        const optionsFor = (count: number, transforms: CanonicalizationUri[]) => ({ secret, references: referencesTo(count, transforms) });
+        const optionsFor = (count: number, transforms: CanonicalizationUri[]) => ({
+            secret,
+            references: referencesTo(count, transforms),
+            idAttributes
+        });
         for (const options of [optionsFor(100, [EXCLUSIVE_C14N]), optionsFor(1, [EXCLUSIVE_C14N]), optionsFor(1, [C14N, EXCLUSIVE_C14N])]) {
             const { length } = options.references;
             // needs no key: nothing says where the signed elements have to be
@@ -86,7 +95,7 @@ describe("limit of work", () => {
     test("counts the work of comparing, resolving and looking up what is long", async () => {
         const x = "x".repeat(2000);
         const signed = (xml: string, ...transforms: (CanonicalizationUri | typeof TRANSFORM.BASE64)[]) =>
-            signXml(xml, { secret, references: Array.from({ length: 100 }, () => ({ target: { id: "a" }, transforms })) });
+            signXml(xml, { secret, references: Array.from({ length: 100 }, () => ({ target: { id: "a" }, transforms })), idAttributes });
 
         // 100 parsers for the content of the same element
         const inner = Buffer.from(`<r xmlns:p="u:${x}">${"<p:x/>".repeat(2500)}</r>`).toString("base64");
@@ -116,7 +125,7 @@ describe("limit of memory", () => {
     test("counts the memory for xml:base values only while they are joined", () => {
         const count = 20;
         const xml = `<r xml:base="${"a/".repeat(150_000)}">${" ".repeat(1_000_000)}${many(count, i => `<a Id="i${i}"/>`)}</r>`;
-        const signed = signXml(xml, { secret, references: referencesTo(count, [C14N_11]) });
+        const signed = signXml(xml, { secret, references: referencesTo(count, [C14N_11]), idAttributes });
         assert.deepEqual(verifyHmac(signed), Array(count).fill("r/a"));
     });
 

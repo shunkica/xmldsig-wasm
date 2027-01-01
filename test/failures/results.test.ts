@@ -17,13 +17,13 @@ import {
 import type { XPathTransform } from "../../src/index.ts";
 import { withOtherSignedInfo } from "../support/documents.ts";
 import { pool, resultsOf } from "../support/everywhere.ts";
-import { enveloped, EXCLUSIVE_C14N, fixture, rootReferences, signerKey, signerPem } from "../support/helpers.ts";
+import { enveloped, EXCLUSIVE_C14N, fixture, rootReferences, signerKey, signerPem, idAttributes } from "../support/helpers.ts";
 
 const document = "<r><a>1</a></r>";
 const signed = signXml(document, enveloped);
 
 /** Trusts one certificate, in PEM, which both Node.js and browsers can read. */
-const trust = (certificate: string) => ({ key: { trustedCertificates: [certificate] } });
+const trust = (certificate: string) => ({ key: { trustedCertificates: [certificate] }, idAttributes });
 
 describe("what isn't a document", () => {
     test("throws for what can't be a document, instead of calling it invalid", async () => {
@@ -74,18 +74,18 @@ describe("codes", () => {
         for (const [xml, options, expected] of [
             [changedContent, trust(signerPem), "DIGEST_MISMATCH"],
             [changedSignedInfo, trust(signerPem), "SIGNATURE_MISMATCH"],
-            [signed, { key: { publicKey: fixture("ec.crt.pem") } }, "SIGNATURE_MISMATCH"],
-            [signed, { key: { secret: Buffer.from("a secret") } }, "SIGNATURE_MISMATCH"],
-            [changedKeyValue, { key: { trustedKeys: [signerPem] } }, "SIGNATURE_MISMATCH"],
-            [otherAlgorithm, { key: { trustedKeys: [signerPem] } }, "SIGNATURE_MISMATCH"],
-            [withKeyValue, { key: { trustedKeys: [fixture("other.crt.pem")] } }, "UNTRUSTED_KEY"],
+            [signed, { key: { publicKey: fixture("ec.crt.pem") }, idAttributes }, "SIGNATURE_MISMATCH"],
+            [signed, { key: { secret: Buffer.from("a secret") }, idAttributes }, "SIGNATURE_MISMATCH"],
+            [changedKeyValue, { key: { trustedKeys: [signerPem] }, idAttributes }, "SIGNATURE_MISMATCH"],
+            [otherAlgorithm, { key: { trustedKeys: [signerPem] }, idAttributes }, "SIGNATURE_MISMATCH"],
+            [withKeyValue, { key: { trustedKeys: [fixture("other.crt.pem")] }, idAttributes }, "UNTRUSTED_KEY"],
             [signed, trust(fixture("other.crt.pem")), "UNTRUSTED_KEY"],
             [expired, trust(fixture("expired.crt.pem")), "CERTIFICATE_PERIOD"],
-            [signed, { key: { findKey: () => undefined } }, "UNTRUSTED_KEY"],
+            [signed, { key: { findKey: () => undefined }, idAttributes }, "UNTRUSTED_KEY"],
             [document, trust(signerPem), "NO_SIGNATURE"],
             [signed, { ...trust(signerPem), signature: { index: 1 } }, "NO_SIGNATURE"],
             [signed.replace(/(<Signature .*<\/Signature>)/, "$1$1"), trust(signerPem), "SEVERAL_SIGNATURES"],
-            [fixture("interop-hmac-sha1.xml"), { key: { secret: Buffer.from("a secret") } }, "NOT_ALLOWED"],
+            [fixture("interop-hmac-sha1.xml"), { key: { secret: Buffer.from("a secret") }, idAttributes }, "NOT_ALLOWED"],
             [`<!DOCTYPE r>${signed}`, trust(signerPem), "NOT_ALLOWED"],
             [withXPath, trust(signerPem), "NOT_ALLOWED"],
             [signed.replace(/ URI="[^"]*"/, ""), trust(signerPem), "NOT_ALLOWED"],

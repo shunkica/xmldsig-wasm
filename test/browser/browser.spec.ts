@@ -1,5 +1,5 @@
 import { expect, test as base } from "@playwright/test";
-import { generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type * as Web from "../../src/browser.ts";
@@ -11,7 +11,7 @@ import { certificateWith, createCertificate, onlyForPss, pssWithSalt } from "../
 declare const web: typeof Web;
 
 const { SIGNATURE } = node;
-const references: ReferenceOptions[] = [{ target: "root", transforms: [node.TRANSFORM.ENVELOPED_SIGNATURE, node.TRANSFORM.EXCLUSIVE_C14N] }];
+const references: ReferenceOptions[] = [{ target: "document", transforms: [node.TRANSFORM.ENVELOPED_SIGNATURE, node.TRANSFORM.EXCLUSIVE_C14N] }];
 const xml = '<r Id="1">Pošiljka 🚀</r>';
 const secret = [...Buffer.from("a secret for the tests")];
 const nodeSecret = Uint8Array.from(secret);
@@ -129,6 +129,7 @@ test("signs and verifies like Node.js with a secret", async ({ page, requests: _
 
 test("reads the signed content like Node.js", async ({ page, requests: _ }) => {
     const { BASE64, C14N, ENVELOPED_SIGNATURE, EXCLUSIVE_C14N } = node.TRANSFORM;
+    const idAttributes = ["Id"];
     const document = `<r xmlns:p="urn:p"><!-- x --><a Id="a"><p:b/>${"š".repeat(100_000)}</a><c Id="c">PHgvPg==</c></r>`;
     const signed = node.signXml(document, {
         secret: nodeSecret,
@@ -136,18 +137,19 @@ test("reads the signed content like Node.js", async ({ page, requests: _ }) => {
             { target: "document", transforms: [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N] },
             { target: { id: "a" }, transforms: [EXCLUSIVE_C14N, C14N] },
             { target: { id: "c" }, transforms: [BASE64, C14N] }
-        ]
+        ],
+        idAttributes
     });
-    const result = node.verifyXml(signed, { key: { secret: nodeSecret } });
+    const result = node.verifyXml(signed, { key: { secret: nodeSecret }, idAttributes });
     const expected = result.valid && result.references.map(reference => reference.getSignedContent().toString());
     const contents = await page.evaluate(
-        async ({ signed, secret }) => {
+        async ({ signed, secret, idAttributes }) => {
             const key = { secret: Uint8Array.from(secret) };
             // as from a file or a response
             const bytes = new Uint8Array(await new Blob([signed]).arrayBuffer());
             const contents = [];
             for (const xml of [signed, bytes]) {
-                const result = await web.verifyXml(xml, { key });
+                const result = await web.verifyXml(xml, { key, idAttributes });
                 if (!result.valid) {
                     throw result.error;
                 }
@@ -156,7 +158,7 @@ test("reads the signed content like Node.js", async ({ page, requests: _ }) => {
             }
             return contents;
         },
-        { signed, secret }
+        { signed, secret, idAttributes }
     );
     expect(contents).toEqual([expected, expected]);
 });
@@ -206,8 +208,10 @@ test("rejects a key that is only for RSASSA-PSS", async ({ page, requests: _ }) 
         const certificate = createCertificate({ subject: "signer", issuer: "CA", publicKey: rsa.publicKey, issuerKey: privateKey, signature });
         return node.signXml(xml, { privateKey: rsa.privateKey, references, keyInfo: { certificates: [certificate] } });
     });
+    // as XML, because signing doesn't accept the certificate for the other algorithms
+    const keyInfo = { xml: `<X509Data><X509Certificate>${own.raw.toString("base64")}</X509Certificate></X509Data>` };
     const signed = [SIGNATURE.RSA_SHA256, SIGNATURE.RSA_PSS_SHA256, SIGNATURE.RSA_PSS_SHA512].map(signatureAlgorithm =>
-        node.signXml(xml, { privateKey, references, signatureAlgorithm, keyInfo: { certificates: [own] } })
+        node.signXml(xml, { privateKey, references, signatureAlgorithm, keyInfo })
     );
     const onlyPss = generateKeyPairSync("rsa-pss", { modulusLength: 2048 }).privateKey.export({ format: "pem", type: "pkcs8" }) as string;
     const outcome = await page.evaluate(
@@ -238,6 +242,124 @@ test("rejects a key that is only for RSASSA-PSS", async ({ page, requests: _ }) 
     const thrown = (name: string, format: string) => `TypeError: ${name} can't be used: ${unsupported} ${format} format`;
     const inKey = ["key.publicKey", "key.publicKey", "key.trustedKeys[0]"].map(name => thrown(name, "spki"));
     expect(outcome.thrown).toEqual([...signed.flatMap(() => inKey), thrown("privateKey", "pkcs8")]);
+});
+
+test("only signs with a certificate of the key, also if the browser can't import that", async ({ page, requests: _ }) => {
+    const otherRsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey;
+    const [own, other, p256, p521, unknown, ed25519, ownPss, otherPss] = [
+        rsa.publicKey,
+        otherRsa,
+        ...["P-256", "P-521", "secp256k1"].map(namedCurve => generateKeyPairSync("ec", { namedCurve }).publicKey),
+        generateKeyPairSync("ed25519").publicKey,
+        onlyForPss(rsa.publicKey),
+        onlyForPss(otherRsa)
+    ].map(publicKey => certificateWith(publicKey).toString());
+    const { RSA_SHA256, RSA_PSS_SHA256, RSA_PSS_SHA512 } = SIGNATURE;
+    const cases: [chain: string[], isSigned: boolean, signatureAlgorithm?: typeof RSA_SHA256 | typeof RSA_PSS_SHA256 | typeof RSA_PSS_SHA512][] = [
+        [[own], true],
+        [[p256, other, own], true],
+        [[p521, own], true],
+        [[unknown, ed25519, own], true],
+        [[other], false],
+        [[p256, other], false],
+        [[other, unknown], false],
+        [[ed25519], false],
+        [[ownPss], true, RSA_PSS_SHA512],
+        [[ownPss], false, RSA_PSS_SHA256],
+        [[ownPss], false, RSA_SHA256],
+        [[otherPss], false, RSA_PSS_SHA512]
+    ];
+    const outcome = await page.evaluate(
+        ({ xml, privateKey, cases }) =>
+            Promise.all(
+                cases.map(([certificates, , signatureAlgorithm]) =>
+                    web.signXml(xml, { privateKey, signatureAlgorithm, keyInfo: { certificates } }).then(() => "signed", String)
+                )
+            ),
+        { xml, privateKey: pem(rsa).privateKey, cases }
+    );
+    const refused = "XmlSignatureError: None of keyInfo.certificates belongs to the key that signs. Include the certificate that was issued for it";
+    expect(outcome).toEqual(cases.map(([, isSigned]) => (isSigned ? "signed" : refused)));
+});
+
+test("writes what identifies a certificate, and finds it by that", async ({ page, requests: _ }) => {
+    const extensions = [["551d0e", Uint8Array.of(0x04, 2, 1, 2)]] as const;
+    const [own, other] = [rsa.publicKey, ec("P-256").publicKey].map((publicKey, i) =>
+        createCertificate({ publicKey, subject: "Ana, Ivo", issuer: "CA", serialNumber: i + 1, extensions: i === 0 ? extensions : [] })
+    );
+    const sha256 = createHash("sha256").update(own.raw).digest("base64");
+    const digest = `<X509Data><d:X509Digest xmlns:d="${node.NAMESPACES.dsig11}" Algorithm="${node.DIGEST.SHA256}">${sha256}</d:X509Digest></X509Data>`;
+    const outcome = await page.evaluate(
+        async ({ xml, privateKey, own, other, digest }) => {
+            const signed = [
+                ...(await Promise.all(
+                    (["issuerSerial", "subjectKeyId", "subjectName"] as const).map(item =>
+                        web.signXml(xml, { privateKey, keyInfo: { certificates: [own], x509Data: [item] } })
+                    )
+                )),
+                await web.signXml(xml, { privateKey, keyInfo: { xml: digest } })
+            ];
+            const verify = async (document: string, trustedCertificates: string[]) => {
+                const result = await web.verifyXml(document, { key: { trustedCertificates } });
+                return result.valid || (result.error as Web.XmlSignatureError).code;
+            };
+            return Promise.all(
+                signed.map(async document => [
+                    /<X509Data>(.*)<\/X509Data>/.exec(document)![1],
+                    await verify(document, [other, own]),
+                    await verify(document, [other])
+                ])
+            );
+        },
+        { xml, privateKey: pem(rsa).privateKey, own: own.toString(), other: other.toString(), digest }
+    );
+    expect(outcome).toEqual([
+        ["<X509IssuerSerial><X509IssuerName>CN=CA</X509IssuerName><X509SerialNumber>1</X509SerialNumber></X509IssuerSerial>", true, "UNTRUSTED_KEY"],
+        ["<X509SKI>AQI=</X509SKI>", true, "UNTRUSTED_KEY"],
+        ["<X509SubjectName>CN=Ana\\, Ivo</X509SubjectName>", undefined, undefined],
+        [digest.slice(10, -11), true, "UNTRUSTED_KEY"]
+    ]);
+});
+
+test("exchanges messages with Node.js whose references need the application to say what they are to", async ({ page, requests: _ }) => {
+    const message = '<m xmlns="urn:m"><AppHdr><Sgntr></Sgntr></AppHdr><Document>1</Document></m>';
+    const at = (localName: string) => ({ localName, namespaceUri: "urn:m" });
+    const targets = [
+        { uri: "" as const, target: at("AppHdr") },
+        { uri: null, target: at("Document") }
+    ];
+    const { ENVELOPED_SIGNATURE, EXCLUSIVE_C14N } = node.TRANSFORM;
+    const options = {
+        ...pem(rsa),
+        references: [{ ...targets[0], transforms: [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N] }, targets[1]],
+        location: { element: at("Sgntr"), position: "append" as const }
+    };
+    const { publicKey, ...signing } = options;
+    const outcome = await page.evaluate(
+        async ({ message, byNode, signing, publicKey, targets }) => {
+            const signed = await web.signXml(message, signing);
+            const verify = async (xml: string, references?: typeof targets) => {
+                const result = await web.verifyXml(xml, { key: { publicKey }, references });
+                return result.valid
+                    ? result.references.map(({ uri, path }) => [uri ?? null, path.at(-1)!.localName])
+                    : (result.error as Web.XmlSignatureError).code;
+            };
+            const results = [
+                await verify(byNode, targets),
+                await verify(signed, targets),
+                await verify(signed),
+                await verify(signed, targets.slice(1))
+            ];
+            return { signed, results };
+        },
+        { message, byNode: node.signXml(message, signing), signing, publicKey, targets }
+    );
+    const expected = [
+        ["", "AppHdr"],
+        [null, "Document"]
+    ];
+    expect(outcome.results).toEqual([expected, expected, "NOT_ALLOWED", "DIGEST_MISMATCH"]);
+    expect(node.verifyXml(outcome.signed, { key: { publicKey }, references: targets }).valid).toBe(true);
 });
 
 test("a trusted certificate with a key that can't be imported doesn't affect the others", async ({ page, requests: _ }) => {

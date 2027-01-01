@@ -15,13 +15,13 @@ await web.init(new Uint8Array(readFileSync(new URL("../../src/libxml2.wasm", imp
 const ownModule = loaded();
 const node = await import("../../src/index.ts");
 const { handMade } = await import("../support/by-hand.ts");
-const { fixture, pemOf, rootReferences: references, secret } = await import("../support/helpers.ts");
+const { fixture, idAttributes, pemOf, rootReferences: references, secret } = await import("../support/helpers.ts");
 
 describe("init with the bytes of the Wasm file", () => {
     test("loads the module that the Node entry then uses too", () => {
         assert.ok(ownModule);
         assert.equal(loaded(), ownModule);
-        assert.ok(node.verifyXml(node.signXml("<r/>", { secret, references }), { key: { secret } }).valid);
+        assert.ok(node.verifyXml(node.signXml("<r/>", { secret, references, idAttributes }), { key: { secret }, idAttributes }).valid);
     });
 });
 
@@ -42,23 +42,23 @@ describe("signing and verifying", () => {
         ] as const) {
             const privateKey = fixture(`${name}.key.pem`);
             const publicKey = pemOf(createPublicKey(privateKey));
-            const options = { privateKey, signatureAlgorithm, references, keyInfo: { keyValue: true } };
+            const options = { privateKey, signatureAlgorithm, references, keyInfo: { keyValue: true }, idAttributes };
             const key = { trustedKeys: [publicKey] };
             const xml = "<r>Pošiljka 🚀</r>";
             const signed = await web.signXml(new TextEncoder().encode(xml), options);
-            assert.ok(node.verifyXml(signed, { key }).valid);
-            const result = await web.verifyXml(node.signXml(xml, options), { key });
+            assert.ok(node.verifyXml(signed, { key, idAttributes }).valid);
+            const result = await web.verifyXml(node.signXml(xml, options), { key, idAttributes });
             assert.ok(result.valid);
             const content = await result.references[0].getSignedContent();
             assert.equal(content.constructor, Uint8Array);
             assert.match(new TextDecoder().decode(content), /Pošiljka 🚀/);
-            assert.ok(!(await web.verifyXml(signed.replace("Pošiljka", "changed"), { key })).valid);
+            assert.ok(!(await web.verifyXml(signed.replace("Pošiljka", "changed"), { key, idAttributes })).valid);
         }
     });
 
     test("one Signer and one Verifier process several documents at the same time, and copy them when they are called", async () => {
-        const signer = new web.Signer({ secret });
-        const verifier = new web.Verifier({ key: { secret } });
+        const signer = new web.Signer({ secret, idAttributes });
+        const verifier = new web.Verifier({ key: { secret }, idAttributes });
         const documents = ["one", "two", "three"].map(text => `<r><a Id="a">PHgvPg==</a>${text}</r>`);
         const options: web.SignatureOptions = {
             references: [...references, { target: { id: "a" }, transforms: [TRANSFORM.BASE64, TRANSFORM.C14N], digestAlgorithm: DIGEST.SHA512 }]
@@ -69,7 +69,7 @@ describe("signing and verifying", () => {
                 const signing = signer.signXml(bytes, options);
                 bytes.fill(0);
                 const signed = await signing;
-                assert.ok(node.verifyXml(signed, { key: { secret } }).valid);
+                assert.ok(node.verifyXml(signed, { key: { secret }, idAttributes }).valid);
                 const input = new TextEncoder().encode(signed);
                 const verifying = verifier.verifyXml(input);
                 input.fill(0);
@@ -92,8 +92,8 @@ describe("signing and verifying", () => {
                     parameters: `<HMACOutputLength>${length}</HMACOutputLength>`,
                     makeValue: data => createHmac(`sha${bits}`, secret).update(data).digest()
                 });
-            assert.ok((await web.verifyXml(signed(bits), { key: { secret } })).valid, algorithm);
-            const truncated = await web.verifyXml(signed(bits / 2), { key: { secret } });
+            assert.ok((await web.verifyXml(signed(bits), { key: { secret }, idAttributes })).valid, algorithm);
+            const truncated = await web.verifyXml(signed(bits / 2), { key: { secret }, idAttributes });
             assert.match(String(!truncated.valid && truncated.error), /Web Crypto does not support truncated HMACs/);
         }
     });
@@ -106,13 +106,13 @@ describe("what is buffered", () => {
     const text = "x".repeat(30_000_000);
 
     test("limits what is buffered for Web Crypto, by the size of the document", async () => {
-        const options = { ...key, references: [signedElement] };
+        const options = { ...key, references: [signedElement], idAttributes };
         const namespaceUri = `urn:${"x".repeat(2000)}`;
         const large = (count: number) => `<r xmlns:p="${namespaceUri}">${" ".repeat(2_000_000)}<a Id="a">${"<p:b/>".repeat(count)}</a></r>`;
         const signed = await web.signXml(large(100), options);
-        assert.ok((await web.verifyXml(signed, { key })).valid);
+        assert.ok((await web.verifyXml(signed, { key, idAttributes })).valid);
         // 120 MB, which anyone can put into a signed document
-        const result = await web.verifyXml(signed.replace("<p:b/>", "<p:b/>".repeat(60_000)), { key });
+        const result = await web.verifyXml(signed.replace("<p:b/>", "<p:b/>".repeat(60_000)), { key, idAttributes });
         assert.match(String(!result.valid && result.error), /^XmlSignatureError: The document is too complex: it would take too much memory/);
         await assert.rejects(web.signXml(large(60_000), options), /too much memory/);
     });
@@ -120,9 +120,10 @@ describe("what is buffered", () => {
     test("releases what each call of getSignedContent() buffered", async () => {
         const signed = await web.signXml(`<r Id="1"><a Id="a">${text}</a></r>`, {
             ...key,
-            references: [...references, ...references, signedElement]
+            references: [...references, ...references, signedElement],
+            idAttributes
         });
-        const result = await web.verifyXml(signed, { key });
+        const result = await web.verifyXml(signed, { key, idAttributes });
         assert.ok(result.valid);
         for (let call = 0; call < 10; call++) {
             assert.equal((await result.references[2].getSignedContent()).length, text.length + '<a Id="a"></a>'.length);
@@ -133,8 +134,8 @@ describe("what is buffered", () => {
         // 120 MB, but of a signature that is as large itself
         const ofAdded = Array.from({ length: 4 }, () => ({ target: { id: "o" }, transforms: [TRANSFORM.EXCLUSIVE_C14N] }));
         for (const added of [{ objects: [{ id: "o", xml: text }] }, { keyInfo: { xml: `<k Id="o">${text}</k>` } }]) {
-            const signed = await web.signXml("<r/>", { ...key, references: ofAdded, ...added });
-            assert.ok((await web.verifyXml(signed, { key })).valid);
+            const signed = await web.signXml("<r/>", { ...key, references: ofAdded, idAttributes, ...added });
+            assert.ok((await web.verifyXml(signed, { key, idAttributes })).valid);
         }
     });
 });

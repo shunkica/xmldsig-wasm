@@ -1,3 +1,4 @@
+import { findScheme, hashSize } from "./algorithms.ts";
 import { concat, decodeUtf8, equalBytes, hex } from "./bytes.ts";
 import { DerSequence } from "./der.ts";
 import { SIGNATURE } from "./uris.ts";
@@ -66,11 +67,28 @@ const KEY_TYPES = ["2a864886f70d010101", "2a8648ce3d0201"];
 /** Whether a key is an ordinary one for RSA or EC. One that is only for RSASSA-PSS isn't, and neither is one that can't be read. */
 export function isOrdinaryKey(key: Uint8Array<ArrayBuffer>, format: "spki" | "pkcs8"): boolean {
     try {
-        const fields = new DerSequence(new DerSequence(key).take(0x30));
+        const fields = new DerSequence(key).enter();
         if (format === "pkcs8") {
             fields.take(0x02); // version
         }
-        return KEY_TYPES.includes(takeOid(new DerSequence(fields.take(0x30))));
+        return KEY_TYPES.includes(takeOid(fields.enter()));
+    } catch {
+        return false;
+    }
+}
+
+/** Whether a key is only for RSASSA-PSS, and allows an algorithm with a salt as long as its hash. */
+export function isPssKeyFor(algorithm: string, spki: Uint8Array<ArrayBuffer>): boolean {
+    try {
+        const identifier = new DerSequence(spki).enter().enter();
+        if (takeOid(identifier) !== RSASSA_PSS) {
+            return false;
+        }
+        if (identifier.tag === undefined) {
+            return findScheme(algorithm).pss === true;
+        }
+        const allowed = readPssParameters(identifier.take(0x30));
+        return allowed.algorithm === algorithm && allowed.saltLength <= hashSize(algorithm);
     } catch {
         return false;
     }
@@ -83,17 +101,17 @@ const MGF1 = "2a864886f70d010108";
  * only has the signature algorithm since Node.js 24.9.)
  */
 export function brokenHashes(certificate: Uint8Array): string[] {
-    const fields = new DerSequence(new DerSequence(new Uint8Array(certificate)).take(0x30));
+    const fields = new DerSequence(new Uint8Array(certificate)).enter();
     fields.take(0x30); // the certificate without its signature
-    const algorithm = new DerSequence(fields.take(0x30));
+    const algorithm = fields.enter();
     const oid = takeOid(algorithm);
     if (oid !== RSASSA_PSS) {
         return namesOfBroken(oid);
     }
     // RSASSA-PSS-params (RFC 4055, section 3.1): without a hash, or one for the mask, it is SHA-1
-    const parameters = new DerSequence(algorithm.take(0x30));
+    const parameters = algorithm.enter();
     const hasHash = ![undefined, 0xa1, 0xa2, 0xa3].includes(parameters.tag);
-    const hash = hasHash ? takeOid(new DerSequence(new DerSequence(parameters.take(0xa0)).take(0x30))) : SHA1;
+    const hash = hasHash ? takeOid(new DerSequence(parameters.take(0xa0)).enter()) : SHA1;
     const hasMask = ![undefined, 0xa2, 0xa3].includes(parameters.tag);
     return namesOfBroken(hash, hasMask ? readMaskHash(new DerSequence(parameters.take(0xa1)).take(0x30)) : SHA1);
 }
@@ -106,27 +124,98 @@ function readMaskHash(mask: Uint8Array<ArrayBuffer>): string {
     if (takeOid(fields) !== MGF1) {
         throw new TypeError("Unsupported parameters of RSASSA-PSS");
     }
-    return takeOid(new DerSequence(fields.take(0x30)));
+    return takeOid(fields.enter());
+}
+
+/** A part of a Name, such as the country. */
+interface NameAttribute {
+    readonly oid: string;
+    /** The value in DER, with its header. */
+    readonly value: Uint8Array<ArrayBuffer>;
+}
+
+/** Usually each has a set of its own. Throws if the Name is malformed. */
+function readAttributes(name: Uint8Array<ArrayBuffer>): NameAttribute[][] {
+    const sets = new DerSequence(name);
+    const all: NameAttribute[][] = [];
+    while (sets.tag !== undefined) {
+        const set = new DerSequence(sets.take(0x31));
+        const attributes: NameAttribute[] = [];
+        do {
+            const attribute = set.enter();
+            const oid = takeOid(attribute);
+            attributes.push({ oid, value: attribute.take(attribute.tag, true) });
+            end(attribute);
+        } while (set.tag !== undefined);
+        all.push(attributes);
+    }
+    return all;
 }
 
 /** A Name, in a form that is the same for the same text in another type of string, as with the names of node:crypto. Throws if it is malformed. */
-export function readName(name: Uint8Array<ArrayBuffer>): string {
-    const sets = new DerSequence(name);
-    const attributes: string[] = [];
-    while (sets.tag !== undefined) {
-        const set = new DerSequence(sets.take(0x31));
-        do {
-            const attribute = new DerSequence(set.take(0x30));
-            const oid = takeOid(attribute);
-            const { tag } = attribute;
-            attributes.push(`${oid}=${readText(tag, attribute.take(tag))}`);
-            end(attribute);
-        } while (set.tag !== undefined);
-    }
-    return attributes.join(",");
+export const readName = (name: Uint8Array<ArrayBuffer>): string =>
+    readAttributes(name)
+        .flat()
+        .map(({ oid, value }) => `${oid}=${readText(value) ?? readOther(value)}`)
+        .join(",");
+
+/** The attributes that RFC 4514 has names for. */
+const ATTRIBUTE_NAMES = new Map([
+    ["550403", "CN"],
+    ["550406", "C"],
+    ["550407", "L"],
+    ["550408", "ST"],
+    ["550409", "STREET"],
+    ["55040a", "O"],
+    ["55040b", "OU"],
+    ["0992268993f22c640101", "UID"],
+    ["0992268993f22c640119", "DC"]
+]);
+
+/**
+ * A Name as text, for an X509IssuerName or X509SubjectName: RFC 4514 with the changes of the standard
+ * (https://www.w3.org/TR/xmldsig-core1/#dname-encrules). Can be empty. Throws if it is malformed.
+ */
+export const writeName = (name: Uint8Array<ArrayBuffer>): string =>
+    readAttributes(name)
+        .reverse()
+        .map(attributes => attributes.map(writeAttribute).join("+"))
+        .join(",");
+
+function writeAttribute({ oid, value }: NameAttribute): string {
+    const name = ATTRIBUTE_NAMES.get(oid);
+    const text = name === undefined ? undefined : readText(value);
+    // also if it isn't valid text, or can't be in XML
+    return text === undefined || /[\uFFFD-\uFFFF\p{Cs}]/u.test(text) ? `${name ?? dotted(oid)}=#${hex(value)}` : `${name}=${escapeValue(text)}`;
 }
 
-function readText(tag: number, bytes: Uint8Array<ArrayBuffer>): string {
+const escapeValue = (text: string): string =>
+    text
+        .replace(/["+,;<>\\]/g, "\\$&")
+        // oxlint-disable-next-line no-control-regex
+        .replace(/[\0-\x1f]/g, char => `\\${hex(Uint8Array.of(char.charCodeAt(0)))}`)
+        .replace(/ $/, "\\20")
+        .replace(/^[ #]/, "\\$&");
+
+/** An OID as numbers with dots. */
+function dotted(oid: string): string {
+    const numbers = [0n];
+    for (const byte of oid.match(/../g)!.map(digits => parseInt(digits, 16))) {
+        numbers.push(numbers.pop()! * 128n + BigInt(byte & 0x7f));
+        if (byte < 0x80) {
+            numbers.push(0n);
+        }
+    }
+    // the first one stands for two
+    const [both, ...others] = numbers.slice(0, -1);
+    const first = both < 80n ? both / 40n : 2n;
+    return [first, both - first * 40n, ...others].join(".");
+}
+
+/** Undefined if it isn't a string. @param value in DER */
+function readText(value: Uint8Array<ArrayBuffer>): string | undefined {
+    const [tag] = value;
+    const bytes = onlyField(value, tag);
     switch (tag) {
         case 0x0c: // UTF8String
             return decodeUtf8(bytes);
@@ -140,11 +229,16 @@ function readText(tag: number, bytes: Uint8Array<ArrayBuffer>): string {
         case 0x1e: // BMPString
             return Array.from({ length: bytes.length / 2 }, (_, i) => String.fromCharCode(bytes[2 * i] * 256 + bytes[2 * i + 1])).join("");
         default:
-            if (tag >= 0x40) {
-                throw new TypeError("Unexpected type of a name in DER");
-            }
-            return `#${hex(bytes)}`;
+            return undefined;
     }
+}
+
+function readOther(value: Uint8Array<ArrayBuffer>): string {
+    const [tag] = value;
+    if (tag >= 0x40) {
+        throw new TypeError("Unexpected type of a name in DER");
+    }
+    return `#${hex(onlyField(value, tag))}`;
 }
 
 /** The OIDs and values of the extensions. @param rest what follows the key in a certificate */
@@ -158,7 +252,7 @@ export function readExtensions(rest: DerSequence): [oid: string, value: Uint8Arr
     end(rest);
     const extensions: [string, Uint8Array<ArrayBuffer>][] = [];
     while (list.tag !== undefined) {
-        const extension = new DerSequence(list.take(0x30));
+        const extension = list.enter();
         const oid = takeOid(extension);
         takeOptionalBoolean(extension); // whether it is critical
         extensions.push([oid, extension.take(0x04)]);
@@ -167,13 +261,14 @@ export function readExtensions(rest: DerSequence): [oid: string, value: Uint8Arr
     return extensions;
 }
 
+const SUBJECT_KEY_IDENTIFIER = "551d0e";
 const BASIC_CONSTRAINTS = "551d13";
 const KEY_USAGE = "551d0f";
 /** Of a proxy certificate (RFC 3820), which can't be that of a CA. */
 const PROXY_CERT_INFO = "2b0601050507010e";
 /** What the other extensions begin with that OpenSSL reads before it says that a certificate is that of a CA. */
 const OTHERS = new Map([
-    ["551d0e", 0x04], // SubjectKeyIdentifier
+    [SUBJECT_KEY_IDENTIFIER, 0x04],
     ["551d11", 0x30], // SubjectAltName
     ["551d1e", 0x30], // NameConstraints
     ["551d1f", 0x30], // CRLDistributionPoints
@@ -233,6 +328,54 @@ function canSignCertificates(keyUsage: Uint8Array<ArrayBuffer>): boolean {
     return isValid && (bits[0] & 0x04) !== 0;
 }
 
+/** What a KeyInfo can say about a certificate instead of having it, other than a hash. */
+export interface CertificateIds {
+    /** In decimal. */
+    readonly serialNumber: string;
+    /** For `writeName`. */
+    readonly issuer: Uint8Array<ArrayBuffer>;
+    readonly subject: Uint8Array<ArrayBuffer>;
+    /** The SubjectKeyIdentifier, undefined without that extension, or if the extensions can't be read. */
+    readonly subjectKeyId: Uint8Array<ArrayBuffer> | undefined;
+}
+
+/** The fields of a certificate without its signature, up to the key. What follows can be taken after that. */
+export function takeFields(certificate: DerSequence) {
+    return {
+        version: certificate.tag === 0xa0 ? certificate.take(0xa0) : undefined,
+        serialNumber: certificate.take(0x02),
+        algorithm: certificate.take(0x30),
+        issuer: certificate.take(0x30),
+        validity: certificate.take(0x30),
+        subject: certificate.take(0x30),
+        spki: certificate.take(0x30, true)
+    };
+}
+
+/** Throws if they can't be read. OpenSSL also reads some encodings that aren't DER. */
+export function readCertificateIds(certificate: Uint8Array): CertificateIds {
+    const fields = new DerSequence(new Uint8Array(certificate)).enter().enter();
+    const { serialNumber, issuer, subject } = takeFields(fields);
+    return {
+        // some CAs have used negative ones
+        serialNumber: BigInt.asIntN(8 * serialNumber.length, BigInt(`0x${hex(serialNumber)}`)).toString(),
+        issuer,
+        subject,
+        subjectKeyId: readSubjectKeyId(fields)
+    };
+}
+
+function readSubjectKeyId(rest: DerSequence): Uint8Array<ArrayBuffer> | undefined {
+    try {
+        const value = new Map(readExtensions(rest)).get(SUBJECT_KEY_IDENTIFIER);
+        const identifier = value && onlyField(value, 0x04);
+        // an X509SKI can't be empty
+        return identifier?.length ? identifier : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
 /** How a CA signed a certificate. */
 export interface CertificateSignature {
     /** What was signed. */
@@ -278,16 +421,12 @@ export function readCertificateSignature(certificate: Uint8Array<ArrayBuffer>): 
 
 function readSignedAlgorithm(data: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
     const fields = new DerSequence(onlyField(data, 0x30));
-    const version = fields.tag === 0xa0 ? onlyField(fields.take(0xa0), 0x02) : [0];
-    const serialNumber = fields.take(0x02);
-    const algorithm = fields.take(0x30);
+    const { version: given, serialNumber, algorithm, issuer, subject } = takeFields(fields);
+    const version = given ? onlyField(given, 0x02) : [0];
     if (version.length !== 1 || version[0] > 2 || serialNumber.length === 0) {
         throw new TypeError("Unexpected number in a certificate");
     }
-    readName(fields.take(0x30)); // issuer
-    fields.take(0x30); // validity, which was read before
-    readName(fields.take(0x30)); // subject
-    fields.take(0x30); // the key, which was used before
+    [issuer, subject].forEach(readName);
     readExtensions(fields);
     return algorithm;
 }
@@ -306,7 +445,7 @@ function readSignatureAlgorithm(identifier: Uint8Array<ArrayBuffer>): Pick<Certi
  * RSASSA-PSS-params (RFC 4055, section 3.1). Throws if the hash or the mask is left out, which stands for SHA-1, or if the mask has another
  * hash, which Web Crypto doesn't support.
  */
-function readPssParameters(parameters: Uint8Array<ArrayBuffer>): Pick<CertificateSignature, "algorithm" | "saltLength"> {
+function readPssParameters(parameters: Uint8Array<ArrayBuffer>): Required<Pick<CertificateSignature, "algorithm" | "saltLength">> {
     const fields = new DerSequence(parameters);
     const hash = readOid(onlyField(fields.take(0xa0), 0x30));
     const mask = new DerSequence(onlyField(fields.take(0xa1), 0x30));

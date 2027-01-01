@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { CANONICALIZATION, NAMESPACES, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
 import type { XmlStream } from "../../src/index.ts";
+import { ElementFinder } from "../../src/select.ts";
+import { signatureWith, verifyHmac } from "../support/by-hand.ts";
+import type { Reference } from "../support/by-hand.ts";
 import { assertInvalid } from "../support/documents.ts";
-import { enveloped, outcome, replace, signerCertificate, trusted } from "../support/helpers.ts";
-import { messagesOf, tooComplex, tooMuchMemory } from "../support/limits.ts";
+import { enveloped, EXCLUSIVE_C14N, outcome, replace, signerCertificate, trusted } from "../support/helpers.ts";
+import { many, messagesOf, tooComplex, tooMuchMemory } from "../support/limits.ts";
 
 const { ds, xpathFilter } = NAMESPACES;
 
@@ -62,7 +65,7 @@ describe("memory", () => {
             ...enveloped,
             references: [{ target: "document", transforms: [TRANSFORM.ENVELOPED_SIGNATURE, CANONICALIZATION.C14N_11] }],
             signedInfo: { canonicalizationAlgorithm: CANONICALIZATION.C14N_11 },
-            location: { element: { localName: "b" }, position: "append" }
+            location: { element: { localName: "b", namespaceUri: null }, position: "append" }
         });
         // the attribute allows for more work
         const documentWith = (size: number) => {
@@ -92,15 +95,49 @@ describe("a new signature", () => {
     test("counts the xml:* attributes around it, whose quotes become longer", () => {
         // they are written into what is parsed to sign the signature itself
         const xml = `<r><a xml:x='${'"'.repeat(5_000_000)}'/></r>`;
-        assert.throws(() => signXml(xml, { ...enveloped, location: { element: { localName: "a" }, position: "append" } }), tooMuchMemory);
+        assert.throws(
+            () => signXml(xml, { ...enveloped, location: { element: { localName: "a", namespaceUri: null }, position: "append" } }),
+            tooMuchMemory
+        );
     });
 });
 
 describe("references", () => {
+    test("doesn't compare each one of a new signature with each of the others", context => {
+        const methods = (["isAt", "isWithin", "checkStart", "checkOtherIds"] as const).map(name =>
+            context.mock.method(ElementFinder.prototype, name)
+        );
+        const callsFor = (count: number) => {
+            const references = Array.from({ length: count }, (_, i) => ({ id: `r${i}`, target: { id: `a${i}` } }));
+            methods.forEach(({ mock }) => mock.resetCalls());
+            signXml(`<r>${many(count, i => `<a Id="a${i}"/>`)}</r>`, { ...enveloped, references });
+            return methods.reduce((sum, { mock }) => sum + mock.callCount(), 0);
+        };
+        const calls = callsFor(10);
+        assert.ok(calls >= 10, String(calls));
+        assert.ok(callsFor(100) <= 10 * calls, `${callsFor(100)}, and ${calls} for 10`);
+    });
+
     test("limits the number of references", () => {
         const sign = (count: number) => signXml('<r Id="1"/>', { ...enveloped, references: Array(count).fill(enveloped.references[0]) });
         assert.ok(verifyXml(sign(100), trusted).valid);
         assert.throws(() => sign(101), /can't have more than 100 references/);
         assertInvalid(replace(sign(100), "<Reference ", '<Reference URI="#1"></Reference><Reference '), /more than 100 references/);
+    });
+
+    test("looks only once for what many of them stand for", context => {
+        const isAt = context.mock.method(ElementFinder.prototype, "isAt");
+        const a = { localName: "a", namespaceUri: null };
+        const callsFor = (count: number) => {
+            const signature = signatureWith(...Array<Reference>(count).fill({ uri: "", transforms: [EXCLUSIVE_C14N], signed: "<a></a>" }));
+            const xml = `<r><a/><b>${"<a/>".repeat(1000)}</b>${signature}</r>`;
+            const target = { path: ["document", { localName: "r", namespaceUri: null }, a] } as const;
+            isAt.mock.resetCalls();
+            assert.equal(verifyHmac(xml, { references: [{ uri: "", target }] }).length, count);
+            return isAt.mock.callCount();
+        };
+        const calls = callsFor(1);
+        assert.ok(calls > 1000, String(calls));
+        assert.equal(callsFor(100), calls);
     });
 });

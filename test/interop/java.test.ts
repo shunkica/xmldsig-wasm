@@ -9,9 +9,10 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as web from "../../src/browser.ts";
-import { DIGEST, SIGNATURE, TRANSFORM, verifyXml } from "../../src/index.ts";
-import type { PublicJwk, XmlSignatureError } from "../../src/index.ts";
-import { EXCLUSIVE_C14N, pemOf, secret } from "../support/helpers.ts";
+import { DIGEST, SIGNATURE, signXml, TRANSFORM, verifyXml } from "../../src/index.ts";
+import type { PublicJwk, VerifyResult, XmlSignatureError } from "../../src/index.ts";
+import { iso20022 } from "../support/documents.ts";
+import { EXCLUSIVE_C14N, idAttributes, namesOf, pemOf, privateKey, referencesOf, replace, secret } from "../support/helpers.ts";
 import { canonicalizations, commonSignings, randomDocument, randomFrom, randomSignings, sign, toA, withDtd } from "./exchange.ts";
 import type { Signing } from "./exchange.ts";
 
@@ -60,7 +61,7 @@ const rejected = new Map<string, Signing & { secure: RegExp; basic?: RegExp }>([
             options: {
                 ...toA([EXCLUSIVE_C14N]),
                 signedInfo: { canonicalizationAlgorithm: C14N },
-                location: { element: { localName: "m" }, position: "append" }
+                location: { element: { localName: "m", namespaceUri: null }, position: "append" }
             },
             xml: nested,
             secure: /^wrong signature value/
@@ -104,6 +105,35 @@ describe("the JDK", () => {
         });
     });
 
+    test("exchanges ISO 20022 messages, where the application knows what the references are to", options, async () => {
+        const { messages, references, targets } = iso20022;
+        const unsigned = Object.values(messages);
+        const signed = unsigned.map(xml =>
+            signXml(xml, {
+                privateKey,
+                references,
+                keyInfo: { id: "key", keyValue: true },
+                location: { element: { localName: "Sgntr", namespaceUri: iso20022.appHdr.namespaceUri }, position: "append" }
+            })
+        );
+        const changed = signed.map(xml => replace(xml, ">1.00<", ">9.00<"));
+        const results = runJava([
+            ...[...signed, ...changed].map(xml => ["verify message", base64(xml)]),
+            ...unsigned.map(xml => ["sign message", base64(xml)])
+        ]);
+        assert.deepEqual(results.slice(0, 4), [...signed.map(() => ["valid", "valid"]), ...changed.map(() => ["wrong digest", "wrong digest"])]);
+        for (const [status, encoded] of results.slice(4)) {
+            assert.equal(status, "signed");
+            const xml = Buffer.from(encoded, "base64").toString();
+            const findKey = ({ keyValue }: { keyValue?: PublicJwk }) => ({ publicKey: pemOf(createPublicKey({ key: keyValue!, format: "jwk" })) });
+            const [root] = /\w+(?= )/.exec(xml.replace(/^<\w:/, "<"))!;
+            const expected = [`${root}/AppHdr/Sgntr/Signature/KeyInfo`, `${root}/AppHdr`, `${root}/Document`];
+            const pathsOf = (result: VerifyResult<unknown>) => referencesOf(result).map(({ path }) => namesOf(path));
+            assert.deepEqual(pathsOf(verifyXml(xml, { key: { findKey }, references: targets })), expected);
+            assert.deepEqual(pathsOf((await web.verifyXml(xml, { key: { findKey }, references: targets })) as VerifyResult<unknown>), expected);
+        }
+    });
+
     test("accepts what the JDK signs, in Node.js and with the browser entry", options, async () => {
         const random = randomFrom(2);
         const algorithms = [SIGNATURE.RSA_SHA256, SIGNATURE.RSA_PSS_SHA256, SIGNATURE.ECDSA_SHA256, SIGNATURE.HMAC_SHA512];
@@ -131,9 +161,10 @@ describe("the JDK", () => {
             const publicKey = (jwk: PublicJwk | undefined) => createPublicKey({ key: jwk!, format: "jwk" });
             const isHmac = algorithm === SIGNATURE.HMAC_SHA512;
             for (const result of [
-                verifyXml(xml, { key: isHmac ? { secret } : { findKey: ({ keyValue }) => ({ publicKey: publicKey(keyValue) }) } }),
+                verifyXml(xml, { key: isHmac ? { secret } : { findKey: ({ keyValue }) => ({ publicKey: publicKey(keyValue) }) }, idAttributes }),
                 await web.verifyXml(xml, {
-                    key: isHmac ? { secret } : { findKey: ({ keyValue }) => ({ publicKey: pemOf(publicKey(keyValue)) }) }
+                    key: isHmac ? { secret } : { findKey: ({ keyValue }) => ({ publicKey: pemOf(publicKey(keyValue)) }) },
+                    idAttributes
                 })
             ]) {
                 assert.equal(result.valid || (result.error as XmlSignatureError).code, isValid || "DIGEST_MISMATCH", xml);

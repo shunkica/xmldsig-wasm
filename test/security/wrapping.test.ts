@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { listSignatures, NAMESPACES, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
 import type { ReferenceOptions, VerifyOptions } from "../../src/index.ts";
-import { assertInvalid, samlResponse, signatureIn, signTarget, soap } from "../support/documents.ts";
+import { assertInvalid, samlResponse, signatureIn, signedContent, signTarget, soap } from "../support/documents.ts";
 import { outcomes } from "../support/everywhere.ts";
 import {
     enveloped,
@@ -26,7 +26,11 @@ describe("signed elements that are moved", () => {
         const body = /<soapenv:Body .*<\/soapenv:Body>/.exec(soap)![0];
         const evil = body.replace("zaprimljena", "odbijena");
         assertInvalid(replace(soap, body, body + evil), /more than one element with the signed ID "id-1"/);
-        assertInvalid(replace(soap, body, body + evil.replace("wsu:Id", "ID")), /more than one element with the signed ID/);
+        assertInvalid(replace(soap, body, body + evil.replace("wsu:Id", "Id")), /more than one element with the signed ID/);
+        // what isn't an ID doesn't make another body the signed one
+        for (const name of ["ID", "soapenv:Id"]) {
+            assert.match(signedContent(replace(soap, body, evil.replace("wsu:Id", name) + body)), /zaprimljena/);
+        }
         // the signed body moved away
         const moved = replace(soap, body, evil.replace("id-1", "id-2")).replace("</soapenv:Header>", `<wrapper>${body}</wrapper></soapenv:Header>`);
         assert.deepEqual(outcome(verifyXml(moved, trusted)), ["Envelope/Header/wrapper/Body", "Envelope/Header/Security/Timestamp"]);
@@ -108,7 +112,7 @@ describe("signatures that are moved or copied", () => {
             assert.match(verify(copied, trusted.key, { signature: { index } }) as string, changed);
         }
         const inside = replace(signed, "<n>1", `<n>${signature}1`);
-        assert.match(verify(inside, trusted.key, { signature: "first" }) as string, changed);
+        assert.match(verify(inside, trusted.key, { signature: { index: 0 } }) as string, changed);
     });
 
     test("ignores a SignatureValue in an Object", () => {
@@ -129,7 +133,6 @@ describe("content after the signature", () => {
             [replace(signed, "<a/>", "text<a/>"), {}, /was changed/],
             [replace(signed, "<a/>", "<?pi?><a/>"), {}, /was changed/],
             [copied, {}, /more than one signature/],
-            [copied, { signature: "first" }, /was changed/],
             [copied, { signature: { index: 0 } }, /was changed/],
             [signedWithId, { signature: { id: "s" } }, ["r"]],
             [replace(signedWithId, "<a/>", `<a/>${signature}`), { signature: { id: "s" } }, /was changed/],

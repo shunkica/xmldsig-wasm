@@ -19,7 +19,8 @@ import {
     signerCertificate,
     streamOf,
     trusted,
-    withoutKeyInfo
+    withoutKeyInfo,
+    idAttributes
 } from "../support/helpers.ts";
 import { observedAndSigned } from "../support/observed.ts";
 
@@ -76,17 +77,17 @@ describe("the octets", () => {
         }
         const long = `<r Id="1">${"š".repeat(50_000)}</r>`;
         assert.deepEqual(await contentsOf(signXml(long, withoutKeyInfo)), [long]);
-        const empty = signXml('<r><a Id="a"/></r>', { privateKey, references: [{ target: { id: "a" }, transforms: [BASE64] }] });
+        const empty = signXml('<r><a Id="a"/></r>', { privateKey, references: [{ target: { id: "a" }, transforms: [BASE64] }], idAttributes });
         assert.deepEqual(await contentsOf(empty), [""]);
     });
 
     test("doesn't show the method in a result, so that it can be compared, serialized and cloned", async () => {
         const signed = signXml('<r Id="1"/>', withoutKeyInfo);
-        const result = verifyXml(signed, { key });
+        const result = verifyXml(signed, { key, idAttributes });
         const [reference] = referencesOf(result);
         assert.deepEqual(Object.keys(reference), ["uri", "type", "digestAlgorithm", "path", "omitted"]);
         assert.deepEqual(structuredClone(reference), reference);
-        assert.deepEqual(await verifyXmlStream(streamOf(signed), { key }), result);
+        assert.deepEqual(await verifyXmlStream(streamOf(signed), { key, idAttributes }), result);
         const { getSignedContent } = reference;
         assert.equal(getSignedContent().toString(), '<r Id="1"></r>');
     });
@@ -96,7 +97,7 @@ describe("reading them from a stream", () => {
     test("only reads a stream while the content is being read", async () => {
         const block = Buffer.from(`<b>${"x".repeat(10_000)}</b>`);
         const { state, stream } = await observedAndSigned(1000, block);
-        const [reference] = referencesOf(await verifyXmlStream(stream, { key }));
+        const [reference] = referencesOf(await verifyXmlStream(stream, { key, idAttributes }));
         assert.deepEqual([state.opened, state.closed], [2, 2]);
 
         const content = reference.getSignedContent();
@@ -113,14 +114,15 @@ describe("reading them from a stream", () => {
         assert.ok(first === second && first.length > 10_000_000);
         assert.deepEqual([state.opened, state.closed], [5, 5]);
 
-        const [pooled] = referencesOf(await pool.verifyXmlStream(stream, { key }));
+        const [pooled] = referencesOf(await pool.verifyXmlStream(stream, { key, idAttributes }));
         assert.equal(await readAll(pooled.getSignedContent()), first);
     });
 
     test("lets go of a stream and a worker as soon as the content isn't read any more", async () => {
         const signed = signXml(`<r><a Id="a">${"x".repeat(1_000_000)}</a></r>`, {
             privateKey,
-            references: [{ target: { id: "a" }, transforms: [C14N] }]
+            references: [{ target: { id: "a" }, transforms: [C14N] }],
+            idAttributes
         });
         let opened = 0;
         let resume = () => {};
@@ -133,20 +135,20 @@ describe("reading them from a stream", () => {
                 await stalled;
             }
         };
-        const [reference] = referencesOf(await pool.verifyXmlStream(stream, { key }));
+        const [reference] = referencesOf(await pool.verifyXmlStream(stream, { key, idAttributes }));
         for await (const chunk of reference.getSignedContent()) {
             assert.ok(chunk.length > 0);
             break;
         }
         assert.equal(opened, 4);
         // the document hasn't ended, but the only worker is free
-        assert.ok((await pool.verifyXml(signed, { key })).valid);
+        assert.ok((await pool.verifyXml(signed, { key, idAttributes })).valid);
         resume();
     });
 
     test("passes on an error that the reader throws into the content", async () => {
         const signed = streamOf(signXml('<r Id="1">text</r>', withoutKeyInfo));
-        const [reference] = referencesOf(await verifyXmlStream(signed, { key }));
+        const [reference] = referencesOf(await verifyXmlStream(signed, { key, idAttributes }));
         const content = reference.getSignedContent();
         await content.next();
         const error = new Error("mine");
@@ -167,11 +169,11 @@ describe("changes since the document was verified", () => {
         };
 
         const bytes = Buffer.from(signed);
-        const [inMemory] = referencesOf(verifyXml(bytes, { key }));
+        const [inMemory] = referencesOf(verifyXml(bytes, { key, idAttributes }));
         bytes.write(changed);
         assert.throws(() => inMemory.getSignedContent(), mismatch);
 
-        const [streamed] = referencesOf(await verifyXmlStream(switching(2, changed), { key }));
+        const [streamed] = referencesOf(await verifyXmlStream(switching(2, changed), { key, idAttributes }));
         const chunks: Buffer[] = [];
         await assert.rejects(async () => {
             for await (const chunk of streamed.getSignedContent()) {
@@ -180,7 +182,7 @@ describe("changes since the document was verified", () => {
         }, mismatch);
         // the digest is only known at the end
         assert.equal(Buffer.concat(chunks).toString(), '<r Id="1">two<a></a></r>');
-        const [longer] = referencesOf(await verifyXmlStream(switching(2, `${signed} `), { key }));
+        const [longer] = referencesOf(await verifyXmlStream(switching(2, `${signed} `), { key, idAttributes }));
         await assert.rejects(readAll(longer.getSignedContent()), /didn't give the same document again/);
 
         // these are complete signatures, but not the one that was verified
@@ -189,10 +191,10 @@ describe("changes since the document was verified", () => {
             [other, /was changed after it was verified/]
         ] as const) {
             const pooledBytes = Buffer.from(signed);
-            const [pooled] = referencesOf(await pool.verifyXml(pooledBytes, { key }));
+            const [pooled] = referencesOf(await pool.verifyXml(pooledBytes, { key, idAttributes }));
             pooledBytes.write(second);
             await assert.rejects(pooled.getSignedContent(), { ...mismatch, message });
-            const [fromStream] = referencesOf(await pool.verifyXmlStream(switching(2, second), { key }));
+            const [fromStream] = referencesOf(await pool.verifyXmlStream(switching(2, second), { key, idAttributes }));
             await assert.rejects(readAll(fromStream.getSignedContent()), { ...mismatch, message });
         }
     });
@@ -201,10 +203,11 @@ describe("changes since the document was verified", () => {
         const signed = signXml('<r><a Id="a">1</a><b Id="b">2</b></r>', {
             privateKey,
             id: "s1",
-            references: [{ target: { id: "a" }, transforms: [C14N] }]
+            references: [{ target: { id: "a" }, transforms: [C14N] }],
+            idAttributes
         });
-        const twice = signXml(signed, { privateKey, id: "s2", references: [{ target: { id: "b" }, transforms: [C14N] }] });
-        const verifier = new Verifier({ key });
+        const twice = signXml(signed, { privateKey, id: "s2", references: [{ target: { id: "b" }, transforms: [C14N] }], idAttributes });
+        const verifier = new Verifier({ key, idAttributes });
         const ways: ((options: VerifyOptions) => AnyResult | Promise<AnyResult>)[] = [
             options => verifyXml(twice, options),
             ({ signature }) => verifier.verifyXml(twice, { signature }),

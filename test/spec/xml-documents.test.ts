@@ -218,7 +218,7 @@ describe("attribute values (section 3.3.3)", () => {
             const xml = `${dtd}<r><e a="${value}" b="${value}"/></r>`;
             const canonical = `<e a="${asTokens}" b="${asText}"></e>`;
             assert.equal(canonicalize(xml, C14N, [], { allowDtd: true }), `<r>${canonical}</r>`, value);
-            assert.equal(canonicalize(xml, C14N, [], { allowDtd: true, element: { localName: "e" } }), canonical, value);
+            assert.equal(canonicalize(xml, C14N, [], { allowDtd: true, element: { localName: "e", namespaceUri: null } }), canonical, value);
         }
     });
 });

@@ -1,7 +1,7 @@
 // XMLDSig 1.1, sections 4.2 to 4.4: the structure of a Signature, and the canonicalization of its SignedInfo.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { CANONICALIZATION, canonicalizeXml, DIGEST, NAMESPACES, SIGNATURE, signXml, TRANSFORM, verifyXml } from "../../src/index.ts";
+import { ANY_NAMESPACE, CANONICALIZATION, canonicalizeXml, DIGEST, NAMESPACES, SIGNATURE, signXml, TRANSFORM, verifyXml } from "../../src/index.ts";
 import type { CanonicalizationUri, SignOptions } from "../../src/index.ts";
 import { nodeHash } from "../../src/node-crypto.ts";
 import { SignatureBuilder } from "../../src/sign.ts";
@@ -18,7 +18,8 @@ import {
     signerCertificate,
     signerKey,
     trusted,
-    verify
+    verify,
+    idAttributes
 } from "../support/helpers.ts";
 
 const { ds, dsigMore2007, ec, wsse, wsu } = NAMESPACES;
@@ -26,7 +27,7 @@ const { ds, dsigMore2007, ec, wsse, wsu } = NAMESPACES;
 const foreign = `<x xmlns="urn:x"></x>`;
 
 /** The document element, with the signature in it, for `verifyEverywhere`. */
-const envelopedHmac: SignOptions = { ...hmacKey, references: rootReferences };
+const envelopedHmac: SignOptions = { ...hmacKey, references: rootReferences, idAttributes };
 
 describe("Signature (4.2)", () => {
     const withContent = (content: (signedInfo: string, value: string) => string) =>
@@ -212,7 +213,10 @@ describe("canonicalization of SignedInfo (4.4.1)", () => {
         const other = "<other>content</other>";
         const digest = sha256(other);
         const signed = signXml(`<r Id="${digest}"/>`, envelopedHmac);
-        const signedInfo = canonicalizeXml(signed, { algorithm: EXCLUSIVE_C14N, element: { localName: "SignedInfo" } }).toString();
+        const signedInfo = canonicalizeXml(signed, {
+            algorithm: EXCLUSIVE_C14N,
+            element: { localName: "SignedInfo", namespaceUri: NAMESPACES.ds }
+        }).toString();
         const [before, after] = signedInfo.split(digest).map(text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;"));
         const forged = replace(
             other,
@@ -238,7 +242,8 @@ describe("canonicalization of SignedInfo (4.4.1)", () => {
                 ]),
                 keyInfo: { certificates: [signerCertificate] },
                 objects: ['<o Id="o" xml:base="w"/>'],
-                location: { element: { localName: "c" }, position: "append" }
+                location: { element: { localName: "c", namespaceUri: "urn:c" }, position: "append" },
+                idAttributes
             });
             const result = verifyXml(signed, trusted);
             assert.ok(result.valid, `${canonicalizationAlgorithm}: ${!result.valid && result.error.message}`);
@@ -246,7 +251,11 @@ describe("canonicalization of SignedInfo (4.4.1)", () => {
     });
 
     test("gives the same octets to sign each time, with what SignedInfo inherits", () => {
-        const builder = new SignatureBuilder({ signedInfo: { canonicalizationAlgorithm: CANONICALIZATION.C14N } }, SIGNATURE.RSA_SHA256, []);
+        const builder = new SignatureBuilder(
+            { signedInfo: { canonicalizationAlgorithm: CANONICALIZATION.C14N }, idAttributes },
+            SIGNATURE.RSA_SHA256,
+            []
+        );
         const prepared = builder.prepare('<r xml:lang="hr"/>', { references: enveloped.references }, nodeHash);
         const digests = prepared.hashes.map(hash => hash.digest("base64"));
         const [first, second] = [1, 2].map(() => Buffer.from(prepared.signedInfo(digests).data).toString());
@@ -310,7 +319,9 @@ describe("canonicalization of SignedInfo (4.4.1)", () => {
                 }
             };
             const signed = attempt(() => prepareVerification(xml, {}, () => ({ update() {} })).data);
-            const separate = attempt(() => canonicalizeXml(xml, { algorithm, inclusiveNamespaces, element: { localName: "SignedInfo" } }));
+            const separate = attempt(() =>
+                canonicalizeXml(xml, { algorithm, inclusiveNamespaces, element: { localName: "SignedInfo", namespaceUri: NAMESPACES.ds } })
+            );
             assert.equal(signed, separate, xml);
             outcomes[separate.startsWith("<") ? "same" : "failed"]++;
             assert.ok(separate.startsWith("<") || separate.startsWith("XmlSignatureError: A relative namespace URI"), separate);
@@ -323,7 +334,8 @@ describe("canonicalization of SignedInfo (4.4.1)", () => {
         const options: SignOptions = {
             ...hmacKey,
             references: [{ target: { id: "b" }, transforms: [EXCLUSIVE_C14N] }],
-            location: { element: { localName: "h" }, position: "append" }
+            idAttributes,
+            location: { element: { localName: "h", namespaceUri: ANY_NAMESPACE }, position: "append" }
         };
         const fails = /relative namespace URI/;
 

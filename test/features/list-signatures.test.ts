@@ -117,18 +117,22 @@ describe("listing", () => {
 
 describe("choosing one", () => {
     /** Signs the element with that name. */
-    const sign = (xml: string, localName: string, objects: string[] = []) =>
-        signXml(xml, { ...enveloped, id: `of-${localName}`, objects, references: [{ target: { localName }, transforms: [EXCLUSIVE_C14N] }] });
+    const sign = (xml: string, localName: string, objects: string[] = [], namespaceUri: string | null = "urn:r") =>
+        signXml(xml, {
+            ...enveloped,
+            id: `of-${localName}`,
+            objects,
+            references: [{ target: { localName, namespaceUri }, transforms: [EXCLUSIVE_C14N] }]
+        });
     const choose = (xml: string, signature?: VerifyOptions["signature"]) => verify(xml, trusted.key, { signature });
 
     const XML = '<r xmlns="urn:r" Id="1"><a>x</a><b/></r>';
 
-    test("verifies the first signature, or the one with an ID or index", () => {
+    test("verifies the signature with an ID or index", () => {
         const both = sign(sign(XML, "a"), "b");
         const none = "The document doesn't contain the signature to verify";
         for (const [signature, expected] of [
             [undefined, "The document contains more than one signature that could be the one to verify"],
-            ["first", ["r/a"]],
             [{ id: "of-a" }, ["r/a"]],
             [{ id: "of-b" }, ["r/b"]],
             [{ id: "of-c" }, none],
@@ -145,7 +149,7 @@ describe("choosing one", () => {
     });
 
     test("verifies a signature in an Object of another one", () => {
-        const inner = signatureIn(sign("<r><c/></r>", "c"));
+        const inner = signatureIn(sign("<r><c/></r>", "c", [], null));
         const nested = sign(XML, "a", [`<c xmlns="" Id="${/URI="#(.*?)"/.exec(inner)![1]}"/>${inner}`]);
         assert.deepEqual(choose(nested, { index: 0 }), ["r/a"]);
         assert.deepEqual(choose(nested, { index: 1 }), ["r/Signature/Object/c"]);

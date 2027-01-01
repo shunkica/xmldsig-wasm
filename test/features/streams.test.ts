@@ -27,7 +27,8 @@ import {
     signerCertificate,
     signStream,
     streamOf,
-    withoutKeyInfo
+    withoutKeyInfo,
+    idAttributes
 } from "../support/helpers.ts";
 import { referenceToToken, WSS } from "../support/key-info.ts";
 
@@ -110,8 +111,8 @@ describe("opening the stream", () => {
                 Readable.from([Buffer.from(xml)]);
         const signed = signXml("<r/>", withoutKeyInfo);
         assert.match(await signStream(later("<r/>"), withoutKeyInfo), /<\/Signature><\/r>$/);
-        assert.deepEqual(outcome(await verifyXmlStream(later(signed), { key })), ["r"]);
-        assert.deepEqual(outcome(await pool.verifyXmlStream(later(signed), { key })), ["r"]);
+        assert.deepEqual(outcome(await verifyXmlStream(later(signed), { key, idAttributes })), ["r"]);
+        assert.deepEqual(outcome(await pool.verifyXmlStream(later(signed), { key, idAttributes })), ["r"]);
     });
 
     test("rejects what isn't a function that opens a stream of bytes", async () => {
@@ -165,7 +166,7 @@ describe("reading it twice", () => {
             const [toSign, toVerify] = [open(unsigned), open(signed)];
             await assert.rejects(signXmlStream(() => toSign, withoutKeyInfo).next(), /has to open a new stream each time/, name);
             await assert.rejects(
-                verifyXmlStream(() => toVerify, { key }),
+                verifyXmlStream(() => toVerify, { key, idAttributes }),
                 /has to open a new stream each time/,
                 name
             );
@@ -174,11 +175,11 @@ describe("reading it twice", () => {
         const early = signXml(unsigned, { ...withoutKeyInfo, location: { element: "root", position: "prepend" } });
         const stream = Readable.from(streamOf(early)() as Iterable<Uint8Array>, { objectMode: false });
         await assert.rejects(
-            verifyXmlStream(() => stream, { key }),
+            verifyXmlStream(() => stream, { key, idAttributes }),
             ({ message, cause }: Error) => /has to open a new stream each time/.test(message) && cause instanceof Error
         );
         const chunks = [Buffer.from(signed)];
-        assert.ok((await verifyXmlStream(() => chunks, { key })).valid);
+        assert.ok((await verifyXmlStream(() => chunks, { key, idAttributes })).valid);
     });
 
     test("doesn't accept what changed between the passes", async () => {
@@ -192,26 +193,30 @@ describe("reading it twice", () => {
             // an element Signature, but in another namespace
             [signed.replace(NAMESPACES.ds, "urn:".padEnd(NAMESPACES.ds.length, "x")), /changed while it was being verified/]
         ] as const) {
-            assert.match(String(outcome(await verifyXmlStream(changing(signed, changed), { key }))), message);
+            assert.match(String(outcome(await verifyXmlStream(changing(signed, changed), { key, idAttributes }))), message);
         }
         // where the signature goes, instead of the end of an empty element
-        const empty = { ...withoutKeyInfo, location: { element: { localName: "e" }, position: "append" } } as const;
+        const empty = { ...withoutKeyInfo, location: { element: { localName: "e", namespaceUri: null }, position: "append" } } as const;
         await assert.rejects(
             signStream(changing("<r><e/></r>", "<r><e></r>"), empty),
             new XmlSignatureError("The document changed while it was being signed")
         );
         // another change of the same length isn't noticed when signing
-        assert.equal(verifyXml(await signStream(changing(unchanged, unchanged.replace("xx", "xy")), withoutKeyInfo), { key }).valid, false);
+        assert.equal(
+            verifyXml(await signStream(changing(unchanged, unchanged.replace("xx", "xy")), withoutKeyInfo), { key, idAttributes }).valid,
+            false
+        );
     });
 
     test("doesn't accept a security token that a stream only has the second time", async () => {
         const signed = signXml(`<r><a Id="a"/><wsse:UsernameToken ${WSS} wsu:Id="t"/><b n="123456"/></r>`, {
             privateKey,
             references: [{ target: { id: "a" }, transforms: [EXCLUSIVE_C14N] }],
-            keyInfo: { xml: referenceToToken("t") }
+            keyInfo: { xml: referenceToToken("t") },
+            idAttributes
         });
         const changed = signed.replace("UsernameToken", "BinarySecurityToken").replace("123456", "");
-        const result = await verifyXmlStream(changing(signed, changed), { key: { findKey: () => key } });
+        const result = await verifyXmlStream(changing(signed, changed), { key: { findKey: () => key }, idAttributes });
         assert.equal(outcome(result), "The document changed while it was being verified");
     });
 });
@@ -229,8 +234,12 @@ describe("documents and options that can't be used", () => {
         const start = `<r><a>${"x".repeat(MB)}</a>`;
         for (const [xml, options, error] of [
             [start, {}, XmlParseError],
-            [`${start}</r>`, { location: { element: { localName: "b" }, position: "append" } }, /doesn't contain the location/],
-            [`${start}</r>`, { references: [{ target: { localName: "b" }, transforms: [EXCLUSIVE_C14N] }] }, /what is to be signed/],
+            [`${start}</r>`, { location: { element: { localName: "b", namespaceUri: null }, position: "append" } }, /doesn't contain the location/],
+            [
+                `${start}</r>`,
+                { references: [{ target: { localName: "b", namespaceUri: null }, transforms: [EXCLUSIVE_C14N] }] },
+                /what is to be signed/
+            ],
             [`${start}</r>`, { references: [] }, /At least one reference/]
         ] as [string, Partial<SignOptions>, RegExp][]) {
             await assert.rejects(signXmlStream(streamOf(xml), { ...withoutKeyInfo, ...options }).next(), error);
@@ -283,9 +292,9 @@ describe("closing the stream", () => {
                         throw new Error("can't be cancelled");
                     }
                 });
-        assert.ok((await verifyXmlStream(split(signed), { key })).valid);
+        assert.ok((await verifyXmlStream(split(signed), { key, idAttributes })).valid);
         for (const open of [split(malformed), failing(malformed)]) {
-            const result = await verifyXmlStream(open, { key });
+            const result = await verifyXmlStream(open, { key, idAttributes });
             assert.ok(!result.valid && result.error instanceof XmlParseError);
             await assert.rejects(signXmlStream(open, withoutKeyInfo).next(), XmlParseError);
         }

@@ -1,11 +1,14 @@
 // Limits for certificates.
 import assert from "node:assert/strict";
+import { X509Certificate } from "node:crypto";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
 import { DerSequence } from "../../src/der.ts";
-import { SIGNATURE, signXml, Verifier } from "../../src/index.ts";
+import { DIGEST, NAMESPACES, SIGNATURE, signXml, Verifier } from "../../src/index.ts";
 import { certificateBytes, createCertificate, der, rsaKey } from "../support/certificate.ts";
-import { caCertificate, enveloped, replace, signerCertificate, signerKey, verify } from "../support/helpers.ts";
+import { caCertificate, enveloped, replace, signerCertificate, signerKey, verify, idAttributes } from "../support/helpers.ts";
+import { issuerSerial, signedWithKeyInfo } from "../support/key-info.ts";
+import { tooComplex } from "../support/limits.ts";
 import { caOf, ec, issued, problemIn, problemOf, rsa, signedWithCertificate, toPem, trusts, UNTRUSTED } from "../support/issuing.ts";
 
 describe("large certificates", () => {
@@ -47,12 +50,80 @@ describe("large certificates", () => {
     });
 });
 
+describe("trusted certificates that KeyInfo identifies", () => {
+    const signed = signedWithKeyInfo(issuerSerial("5"));
+    const trustedWith = (count: number) =>
+        trusts(...Array.from({ length: count }, (_, i) => createCertificate({ ...issued, subject: `signer ${i}`, serialNumber: 5 })));
+
+    test("counts each one that SignedInfo is hashed, or the signature value is copied for", async () => {
+        const largeInfo = replace(signed, "<SignedInfo>", `<SignedInfo>${" ".repeat(1_000_000)}`);
+        const largeValue = replace(signed, "<SignatureValue>", `<SignatureValue>${"A".repeat(2_000_000)}`);
+        for (const [xml, count, expected] of [
+            [signed, 200, /^valid$/],
+            [largeInfo, 1, /^SIGNATURE_MISMATCH: /],
+            [largeInfo, 200, tooComplex],
+            [largeValue, 1, /^SIGNATURE_MISMATCH: /],
+            [largeValue, 200, tooComplex]
+        ] as const) {
+            const key = trustedWith(count);
+            assert.match(problemOf(xml, { key, idAttributes }), expected);
+            assert.match(problemIn(await web.verifyXml(xml, { key, idAttributes })), expected);
+        }
+    });
+
+    test("verifies with no other key once one of them is the signer", async context => {
+        const verifySignature = context.mock.method(crypto.subtle, "verify");
+        const withKeyValue = signXml("<r/>", {
+            ...enveloped,
+            keyInfo: { certificates: [signerCertificate], x509Data: ["issuerSerial"], keyValue: true }
+        });
+        for (const [xml, key] of [
+            [signed, trustedWith(20)],
+            [withKeyValue, trusts(signerCertificate)]
+        ] as const) {
+            verifySignature.mock.resetCalls();
+            assert.equal(problemIn(await web.verifyXml(xml, { key, idAttributes })), "valid");
+            assert.equal(verifySignature.mock.callCount(), 1);
+        }
+    });
+
+    test("doesn't compare them with all trusted ones again", context => {
+        const raw = Object.getOwnPropertyDescriptor(X509Certificate.prototype, "raw")!.get!;
+        const reads = context.mock.getter(X509Certificate.prototype, "raw", function read(this: X509Certificate) {
+            return raw.call(this);
+        });
+        const counts = [20, 100].map(count => {
+            const verifier = new Verifier({ key: trustedWith(count), idAttributes });
+            reads.mock.resetCalls();
+            assert.ok(verifier.verifyXml(signed).valid);
+            return reads.mock.callCount() / count;
+        });
+        assert.ok(counts[1] <= counts[0], `${counts} for each certificate`);
+    });
+});
+
+describe("hashes that KeyInfo identifies certificates by", () => {
+    test("take about as much time as other identifiers, however many there are", () => {
+        const limits = { maxCertificates: Infinity };
+        const timeFor = (item: string) => {
+            const xml = signedWithKeyInfo(`<X509Data xmlns:d="${NAMESPACES.dsig11}">${item.repeat(40_000)}</X509Data>`);
+            const before = performance.now();
+            assert.match(problemOf(xml, { key: trusts(signerCertificate), idAttributes, limits }), /^UNTRUSTED_KEY: None of the trustedCertificates/);
+            return performance.now() - before;
+        };
+        const identifiers = timeFor("<X509SKI>AAAA</X509SKI>");
+        const hashes = timeFor(`<d:X509Digest Algorithm="${DIGEST.SHA256}">AAAA</d:X509Digest>`);
+        // more than 30 times as much if each one copies those before
+        assert.ok(hashes < 10 * identifiers, `${hashes} ms, and ${identifiers} ms for the others`);
+    });
+});
+
 describe("what is only read once", () => {
     test("only checks the size of a trusted key once, and not for each document", context => {
         // a certificate of its own, since the checked keys are kept for the whole process
         const trusted = createCertificate({ publicKey: signerCertificate.publicKey, subject: "signer" });
         const exportKey = context.mock.method(trusted.publicKey, "export");
-        const verifier = new Verifier({ key: { trustedCertificates: [trusted] } });
+        const verifier = new Verifier({ key: { trustedCertificates: [trusted] }, idAttributes });
         const signed = signXml("<r/>", { ...enveloped, keyInfo: { keyValue: true } });
         for (let document = 0; document < 3; document++) {
             assert.ok(verifier.verifyXml(signed).valid);

@@ -83,33 +83,34 @@ long.
 Only the signature and missing IDs are inserted. Everything else stays as it is, also the XML declaration, so write the returned string in the
 encoding that the declaration names.
 
-| Option                      |                                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `privateKey`                | RSA key of at least 2048 bits or EC key, as PEM, PKCS #8 in DER or a `KeyObject`                                   |
-| `secret`                    | for HMAC, instead of `privateKey`: bytes or a `KeyObject`                                                          |
-| `publicKey`, `sign`         | instead of `privateKey`, if only a [device or service](#keys-on-smart-cards-in-hsms-and-in-the-cloud) can use that |
-| `references`                | what to sign, see below                                                                                            |
-| `location`                  | where to put the signature, see below; by default at the end of the document element                               |
-| `keyInfo`                   | content of the KeyInfo, see below                                                                                  |
-| `objects`                   | `Object` elements: their content as XML, or `{ xml, id, mimeType, encoding }`                                      |
-| `id`                        | `Id` of the signature                                                                                              |
-| `signatureValueId`          | `Id` of the `SignatureValue`                                                                                       |
-| `prefix`                    | namespace prefix of the signature elements, such as `"ds"`; can't start with `xml`; none by default                |
-| `signatureAlgorithm`        | one of `SIGNATURE`; see below for the default                                                                      |
-| `signedInfo`                | canonicalization of the SignedInfo element, see below                                                              |
-| `idAttributes`              | attributes that hold IDs, see below; `Id`, `ID` and `id` by default                                                |
-| `allowDtd`                  | see [DTDs](#dtds)                                                                                                  |
-| `limits`                    | only for tests, see [Limits](#limits)                                                                              |
+| Option               |                                                                                                                    |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `privateKey`         | RSA key of at least 2048 bits or EC key, as PEM, PKCS #8 in DER or a `KeyObject`                                   |
+| `secret`             | for HMAC, instead of `privateKey`: bytes or a `KeyObject`                                                          |
+| `publicKey`, `sign`  | instead of `privateKey`, if only a [device or service](#keys-on-smart-cards-in-hsms-and-in-the-cloud) can use that |
+| `references`         | what to sign, see below                                                                                            |
+| `location`           | where to put the signature, see below; by default at the end of the document element                               |
+| `keyInfo`            | content of the KeyInfo, see below                                                                                  |
+| `objects`            | `Object` elements: their content as XML, or `{ xml, id, mimeType, encoding }`                                      |
+| `id`                 | `Id` of the signature                                                                                              |
+| `signatureValueId`   | `Id` of the `SignatureValue`                                                                                       |
+| `prefix`             | namespace prefix of the signature elements, such as `"ds"`; can't start with `xml`; none by default                |
+| `signatureAlgorithm` | one of `SIGNATURE`; see below for the default                                                                      |
+| `signedInfo`         | canonicalization of the SignedInfo element, see below                                                              |
+| `idAttributes`       | attributes that hold the [IDs](#ids) of the document; needed to sign an element, but not the whole document        |
+| `allowDtd`           | see [DTDs](#dtds)                                                                                                  |
+| `limits`             | what is rejected as too much, see [Limits](#limits)                                                                |
 
 Each of the `references` has:
 
-| Option                |                                                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `target`              | `"document"` (`URI=""`), `"root"` for the document element, `{ id }`, or `{ localName, namespaceUri }`, where `namespaceUri` is optional |
-| `transforms`          | any of `TRANSFORM`, in order, see below; also [XPath](#leaving-out-elements-with-xpath)                                                  |
-| `digestAlgorithm`     | one of `DIGEST`; SHA-256 by default                                                                                                      |
-| `inclusiveNamespaces` | PrefixList for exclusive canonicalization                                                                                                |
-| `id`, `type`          | attributes of the `Reference`                                                                                                            |
+| Option                |                                                                                                                            |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `target`              | `"document"` (`URI=""`), or an element: `"root"`, `{ id }`, `{ localName, namespaceUri }`, `{ path }`, see [Names](#names) |
+| `transforms`          | any of `TRANSFORM`, in order, see below; also [XPath](#leaving-out-elements-with-xpath)                                    |
+| `digestAlgorithm`     | one of `DIGEST`; SHA-256 by default                                                                                        |
+| `inclusiveNamespaces` | PrefixList for exclusive canonicalization                                                                                  |
+| `id`, `type`          | attributes of the `Reference`                                                                                              |
+| `uri`                 | `""` or `null`, for an element without an ID, see [below](#references-with-an-empty-uri-or-none)                           |
 
 - `transforms` are exclusive C14N by default, for `"document"` and `"root"` after `ENVELOPED_SIGNATURE`. If you give your own, begin with
   `ENVELOPED_SIGNATURE` for any target that contains the signature, and end with a canonicalization. Without one, and without `BASE64`,
@@ -118,13 +119,12 @@ Each of the `references` has:
   [RSASSA-PSS key](#what-is-supported) signs with RSA-PSS and its own hash.
 - `signedInfo` is `{ canonicalizationAlgorithm, inclusiveNamespaces }`: one of `CANONICALIZATION`, by default exclusive C14N, and the
   PrefixList for that. Both only apply to the `SignedInfo` element. For what the references sign, use their `transforms`.
-- `location` is `{ element, position }`: `"append"`, `"prepend"`, `"before"` or `"after"` the first element that matches. `element`
-  is written like a `target`.
-- `keyInfo` can have `certificates`, `keyValue: true` for the public key (RSA, P-256, P-384 or P-521), `xml` for anything else, and
-  an `id`. Each of the `certificates` is PEM, which can also have a whole chain, DER or an `X509Certificate`. Include the one that belongs to
-  the key: this isn't checked, and verifying with `trustedCertificates` fails without it.
-- `idAttributes` replace the default, so list all that the references need, such as `AssertionID` for SAML 1.1, and `Id` for an `Object` of
-  the signature. The first one is added where an ID is missing. Write one that is in a namespace as `{ localName, namespaceUri, prefix }`.
+- `location` is `{ element, position }`: `"append"`, `"prepend"`, `"before"` or `"after"` an element. `element` is written like a `target`, and
+  there has to be exactly one that matches, too.
+- `keyInfo` can have `certificates`, [`x509Data`](#identifying-the-certificate) for what to write of them, `keyValue: true` for the public
+  key (RSA, P-256, P-384 or P-521), `xml` for anything else, and an `id`. Each of the `certificates` is PEM, which can also have a whole
+  chain, DER or an `X509Certificate`. One of them has to belong to the key that signs, otherwise signing throws an error. That isn't checked
+  with a `secret`, which no certificate is for.
 - A target has to match exactly one element, which may also be in the `keyInfo` or `objects` of the new signature. An element of the
   document that has no ID gets a random one. If its schema doesn't allow an ID, use the target `"document"`.
 - `keyInfo.xml` and `objects` are inserted as they are, so **escape the values that you put into them**. They can use the namespace
@@ -133,6 +133,142 @@ Each of the `references` has:
   `xmlns=""` if they are to be in none.
 - An `id` has to be an XML name without a colon, so it can't start with a digit.
 - In TypeScript, write `satisfies SignOptions` or `as const` after options in a variable. Otherwise they don't compile.
+
+### Names
+
+Wherever you choose an element by its name, **say which namespace it is in**. `namespaceUri` can't be left out:
+
+| `namespaceUri`  |                                                                                              |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| a string        | the URI of the namespace, not the prefix                                                     |
+| `null`          | no namespace; an element without a prefix is only in none if no `xmlns="…"` applies to it    |
+| `ANY_NAMESPACE` | any namespace or none, if you can't know it; this constant is exported next to the functions |
+
+```ts
+import { ANY_NAMESPACE, signXml } from "xmldsig-wasm";
+
+signXml(xml, { privateKey, location: { element: { localName: "Signatures", namespaceUri: ANY_NAMESPACE }, position: "append" } });
+```
+
+- If several elements match, that is always an error, and none of them is used. Give a [path](#paths) then.
+- It is the same for the [ID attributes](#ids), and for `canonicalizeXml`. Only [`requireSigned`](#use-only-what-was-signed) doesn't accept
+  `ANY_NAMESPACE`: the same name in another namespace is another element, which the signer may have meant as something else.
+
+### Paths
+
+Where a name alone matches several elements, use `{ path }`. Each element in it is directly in the one before, and the last one is the one that
+you want. In SAML, for example, both the response and the assertion have an `Issuer`, and the signature goes after the right one:
+
+```ts
+const SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
+const ASSERTION = { localName: "Assertion", namespaceUri: SAML };
+const ISSUER = { localName: "Issuer", namespaceUri: SAML };
+
+signXml(response, {
+    privateKey,
+    idAttributes: ["ID"],
+    references: [{ target: ASSERTION, transforms: [TRANSFORM.ENVELOPED_SIGNATURE, TRANSFORM.EXCLUSIVE_C14N] }],
+    location: { element: { path: [ASSERTION, ISSUER] }, position: "after" }
+});
+```
+
+| The path starts with |                                                                                                            |
+| -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| a name               | an element anywhere in the document, so you don't have to know what is around it                           |
+| `{ id }`             | the only element with that ID                                                                              |
+| `"document"`         | what is above the document element, so the path has all elements from the top: `["document", RESPONSE, …]` |
+
+- For one of several elements with the same name in the same parent, add an `index`, from 0. The second `UBLExtension` of an invoice, which is
+  `UBLExtension[2]` in XPath, is `{ localName: "UBLExtension", namespaceUri: EXT, index: 1 }`. Without an `index`, all of them match.
+- **An `index` is only a position.** If an optional element before it is missing, it selects another one, and that is no error. Use a name or an
+  ID instead if the format has one for what you want.
+- The whole path has to match exactly one element, and an ID at the start can't be there twice. Otherwise it is an error.
+- If someone else writes the document, start with `"document"`. Otherwise they can put the element somewhere else.
+- The `path` of a signed element in a [result](#verifying) works too, as `{ path: ["document", ...reference.path] }`, but only if no other element
+  has the same one: it has no `index`.
+- To sign an element in the `keyInfo` or `objects` of the new signature, a path can start at its `Signature`, but not above it, and without an
+  `index` for that.
+
+### IDs
+
+A signature refers to an element by its ID. Which attribute holds that depends on the format of the document, so there is no default: **look it
+up in the specification or schema, and give it as `idAttributes`**, both for signing and for verifying. Only list what the format uses.
+
+| Format                 | `idAttributes`                                                       |
+| ---------------------- | -------------------------------------------------------------------- |
+| SAML 2.0               | `["ID"]`                                                             |
+| SAML 1.1               | `["AssertionID", "ResponseID"]`                                      |
+| WS-Security            | `[{ localName: "Id", namespaceUri: NAMESPACES.wsu, prefix: "wsu" }]` |
+| a format with `xml:id` | `[{ localName: "id", namespaceUri: NAMESPACES.xml }]`                |
+
+A string is the name of an attribute without a namespace: `"Id"` is neither `ID` nor `wsu:Id`. Write one that is in a namespace as
+`{ localName, namespaceUri, prefix }`, where the `prefix` is only for signing. For a message of the Croatian eFiskalizacija (F2), which has an
+`efis:id`:
+
+```ts
+const efis = "http://www.porezna-uprava.gov.hr/fin/2024/types/eFiskalizacija";
+const idAttributes = [{ localName: "id", namespaceUri: efis, prefix: "efis" }];
+
+const signed = signXml(xml, { privateKey, references: [{ target: "root" }], keyInfo: { certificates: [certificate] }, idAttributes });
+const result = verifyXml(signed, { key: { trustedCertificates: [certificate] }, idAttributes });
+```
+
+- When signing, the first one is added to an element that has no ID.
+- `{ localName: "Id", namespaceUri: ANY_NAMESPACE }` finds an `Id` in any namespace or none. It is never added to an element: for that, the
+  first one in a certain namespace, or in none, is used, and without one it is an error. So is an element to sign that has several such IDs.
+- They are needed for any target other than `"document"`, because the signature refers to it by its ID, and wherever you choose an element by
+  `{ id }`. Without them, signing throws an error, and a signature that refers to an element is invalid. A reference with an
+  [empty `URI` or none](#references-with-an-empty-uri-or-none) needs no ID.
+- You don't need them for the elements that have an `Id` by the schema of XMLDSig, such as `Object`, `KeyInfo` and `SignatureValue`, but not
+  `X509Data`. You do for those of any other standard in the signature, such as `"Id"` for the `SignedProperties` of XAdES. If a signature
+  that you verify may have that, list it as well, next to the ID attribute of the document: `[{ localName: "id", namespaceUri: efis }, "Id"]`.
+
+### References with an empty URI or none
+
+By the standard, a reference with `URI=""` is to the whole document, and one without a `URI` is to something that the receiver has to know. If
+one of these is to a certain element instead, say which one, both for signing and for verifying:
+
+```ts
+// <message><header/><body/></message>
+const header = { uri: "", target: { localName: "header", namespaceUri: null } } as const;
+const body = { uri: null, target: { localName: "body", namespaceUri: null } } as const;
+
+const signed = signXml(xml, { privateKey, references: [header, body], keyInfo: { certificates: [certificate] } });
+const result = verifyXml(signed, { key: { trustedCertificates }, references: [header, body] });
+```
+
+- `uri` is `""`, or `null` for a reference without one. The `target` is [any element](#names), and has to match exactly one, or `"document"`.
+  Unlike `"root"`, that also covers the processing instructions before and after the document element.
+- When signing, the element needs no ID, and gets none. Only one reference can be without a `URI`, and if an empty one is to an element, no other
+  reference can have that.
+- The new signature counts as well: a `target` that it or anything in it would also match is an error, and an `index` has to be the one that the
+  element has afterwards.
+- When verifying, each one that you give has to be in the signature, and applies to all references with that `uri`. Still
+  [use `requireSigned`](#use-only-what-was-signed), because a signature may cover only a part of the element. Without the option, `URI=""` is the
+  whole document, and a reference without a `URI` is rejected.
+- Other software can only verify such a signature if it has been told the same.
+
+### Identifying the certificate
+
+Some receivers already have your certificate, and only want to know which one it is. `keyInfo.x509Data` says what to write instead of it, or
+next to it:
+
+```ts
+const signed = signXml(xml, { privateKey, keyInfo: { certificates: [certificate], x509Data: ["issuerSerial"] } });
+```
+
+| In `x509Data`    |                                                                                         |
+| ---------------- | --------------------------------------------------------------------------------------- |
+| `"certificate"`  | all of the `certificates`; the default                                                  |
+| `"issuerSerial"` | the name of its issuer and its serial number, as an `X509IssuerSerial`                  |
+| `"subjectKeyId"` | its SubjectKeyIdentifier, as an `X509SKI`; an error if the certificate doesn't have one |
+| `"subjectName"`  | its name, as an `X509SubjectName`                                                       |
+
+- All but `"certificate"` are for the first of the `certificates`, which has to belong to the key that signs then. Each can only be there once.
+- Names are written as RFC 4514 says: `CN=Ana,O=Example,C=HR`. What that has no short name for, such as an e-mail address, is written as an OID
+  and a value in hexadecimal.
+- In WS-Security, this has to be in a `SecurityTokenReference`, so write that with `keyInfo.xml`.
+- For how these signatures are verified, see [Where the key is read from](#verifying).
 
 ### Keys on smart cards, in HSMs and in the cloud
 
@@ -165,12 +301,11 @@ signXml(xml, {
     ],
     keyInfo: { xml: securityTokenReference },
     location: { element: { localName: "Timestamp", namespaceUri: NAMESPACES.wsu }, position: "after" },
-    idAttributes: [{ localName: "Id", namespaceUri: NAMESPACES.wsu, prefix: "wsu" }, "Id", "ID", "id"]
+    idAttributes: [{ localName: "Id", namespaceUri: NAMESPACES.wsu, prefix: "wsu" }]
 });
 ```
 
-- With these `idAttributes`, an element without an ID gets a `wsu:Id` instead of an `Id`.
-- Always give the `namespaceUri` of a target. Without it, signing fails if the payload also has an element with that name.
+- Give the same `idAttributes` to verify the message.
 - To sign a security token, use the ID of the `BinarySecurityToken`. The STR-Transform isn't supported, so signatures that cover the token
   through its `SecurityTokenReference` are rejected.
 
@@ -186,15 +321,13 @@ signXml(xml, {
         { target: { id: signedPropertiesId }, type: "http://uri.etsi.org/01903#SignedProperties" }
     ],
     keyInfo: { certificates: [certificate] },
-    objects: [qualifyingProperties]
+    objects: [qualifyingProperties],
+    idAttributes: ["Id"] // of the SignedProperties, and here also of the document element
 });
 ```
 
-`qualifyingProperties` is XML that you write, with what the
-[baseline levels](https://www.etsi.org/deliver/etsi_en/319100_319199/31913201/) require, such as the signing certificate and time.
-
-For invoices in UBL and in CII, use the target `"document"` instead of `"root"`: their schemas have no ID for the document element. For UBL,
-set `location` to the `SignatureInformation` in its `UBLExtensions`.
+`qualifyingProperties` is XML that you write. If the document has another ID attribute, put that first. Give the same `idAttributes` to verify
+the signature.
 
 Add the unsigned properties after signing. For a timestamp of the signature value, give that an `Id` with `signatureValueId`, and get what has
 to be timestamped with `canonicalizeXml`:
@@ -235,7 +368,7 @@ const transform = {
     xpath: "not(ancestor-or-self::ext:UBLExtensions)",
     namespaces: { ext: "urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2" }
 };
-const references: ReferenceOptions[] = [{ target: "root", transforms: [transform, TRANSFORM.EXCLUSIVE_C14N] }];
+const references: ReferenceOptions[] = [{ target: "document", transforms: [transform, TRANSFORM.EXCLUSIVE_C14N] }];
 ```
 
 To sign, put XPath transforms before the canonicalization. If they leave out the place of the signature, you don't need `ENVELOPED_SIGNATURE`. Only
@@ -265,7 +398,7 @@ Not all software accepts every valid signature. If you don't know what the recei
 - Use at most 30 references with at most 5 transforms each, and no SHA-1.
 - Only use RSA-PSS if you know that the receiver supports it.
 - For an EC key, include the certificate, and not only a `KeyValue`.
-- If the receiver can't find a signed element, it has to be told which attribute is the ID. The target `"document"` needs no ID.
+- If the receiver can't find a signed element, it has to be told which attribute is the [ID](#ids). The target `"document"` needs no ID.
 - Don't put two canonicalizations with comments after each other, and only use `here()` in XPath if you know that the receiver allows it.
 - Don't use names with characters that XML 1.0 only allows since its fifth edition, such as those beyond U+FFFF, or namespace URIs with `&` or
   with characters that a URI can't have, such as `š`.
@@ -293,7 +426,8 @@ fails.
 - You can combine `trustedCertificates` and `trustedKeys`. Write the certificates like those for signing; PEM can also be a bundle of CAs. One
   with a key that Node.js can't read, such as a key for GOST, never matches, but doesn't affect the others. In `trustedKeys`, PEM with several
   certificates gives the key of each.
-- **A trusted certificate that is marked as a CA can issue others, with any name.** `openssl req -x509` marks certificates that way unless
+- **A trusted certificate that is marked as a CA can issue others, with any name.** If you trust a CA, `valid` only means that somebody with a
+  certificate from it has signed, so check in `result.certificate` who that was. `openssl req -x509` marks certificates that way unless
   you tell it otherwise, as in the [quick start](#quick-start). Check with `new X509Certificate(pem).ca`. To accept nothing but the
   certificates themselves, compare `result.certificate.raw` with them. If only their keys matter, and not when they expire, use
   `trustedKeys`.
@@ -307,10 +441,16 @@ fails.
 **Where the key is read from**
 
 - The certificate is read from `X509Data`, or from a `SecurityTokenReference` that has it in `X509Data` or a `KeyIdentifier`, or points to
-  a `BinarySecurityToken`. If there are several, all are tried. If it isn't clear which token is meant, that is an error, but next to other
-  certificates the token is only ignored.
+  a `BinarySecurityToken`. If there are several, they are tried until one is accepted. If it isn't clear which token is meant, that is an
+  error, but next to other certificates the token is only ignored.
 - A `KeyValue` only counts if there is no certificate that can be read, not counting a token next to others. It is also accepted if it is
   the key of one of the `trustedCertificates`, but not if that is only its CA.
+- Some signatures don't have the certificate, but only [identify](#identifying-the-certificate) it: by its serial number, its
+  SubjectKeyIdentifier or a hash, in `X509Data` or a `SecurityTokenReference`. That finds one of the `trustedCertificates`, but not one that a
+  trusted CA has issued, so you need the certificate of each signer. `trustedKeys` and `acceptAnyCertificate` don't work with these signatures.
+- The name of the issuer next to a serial number is ignored, because it can be written in many ways. If several of the `trustedCertificates`
+  have the number, they are tried in the same way. A `KeyName` or `X509SubjectName` finds none of them: use
+  [`findKey`](#looking-up-the-key) for these.
 - If PEM that you give has both a certificate and a key, only the certificate counts, also in `trustedKeys`.
 
 **Using the certificate in the result**
@@ -330,18 +470,18 @@ fails.
 
 **Other options**
 
-| Option                  |                                                                                                                 |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `signature`             | `"first"`, `{ id }` or `{ index }`, from 0 in document order. By default, there has to be exactly one signature |
-| `idAttributes`          | attributes that hold IDs, [as when signing](#signing); `Id`, `ID` and `id` by default                           |
-| `allowSha1`             | accept SHA-1 in signatures and digests                                                                          |
-| `allowSha1Certificates` | accept certificates that a trusted CA signed with SHA-1                                                         |
-| `allowRsa1024`          | accept signatures by RSA keys of 1024 to 2047 bits, also those of a trusted CA; smaller ones never are          |
-| `allowDtd`              | see [DTDs](#dtds)                                                                                               |
-| `limits`                | only for tests, see [Limits](#limits)                                                                           |
-| `allowXPath`            | see [What was left out](#what-was-left-out)                                                                     |
-| `allowMissingUri`       | accept one `Reference` without a URI, as the document element                                                   |
-| `externalContent`       | see [Files outside of the document](#files-outside-of-the-document)                                             |
+| Option                  |                                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ |
+| `signature`             | `{ id }` or `{ index }`, from 0 in document order. By default, there has to be exactly one signature   |
+| `idAttributes`          | attributes that hold the [IDs](#ids) of the document; needed if an element is signed by its ID         |
+| `allowSha1`             | accept SHA-1 in signatures and digests                                                                 |
+| `allowSha1Certificates` | accept certificates that a trusted CA signed with SHA-1                                                |
+| `allowRsa1024`          | accept signatures by RSA keys of 1024 to 2047 bits, also those of a trusted CA; smaller ones never are |
+| `allowDtd`              | see [DTDs](#dtds)                                                                                      |
+| `limits`                | what is rejected as too much, see [Limits](#limits)                                                    |
+| `allowXPath`            | see [What was left out](#what-was-left-out)                                                            |
+| `references`            | what an [empty or missing `URI`](#references-with-an-empty-uri-or-none) stands for                     |
+| `externalContent`       | see [Files outside of the document](#files-outside-of-the-document)                                    |
 
 ### Why a signature is invalid
 
@@ -349,16 +489,16 @@ fails.
 an `XmlSignatureError`. If it is `instanceof` that, its `code` is one of these, or undefined for anything else, such as what isn't supported or
 not written as the standard says:
 
-| `code`                 |                                                                                                                              |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `"NO_SIGNATURE"`       | the document isn't signed, or doesn't have the `signature` that you asked for                                                |
-| `"SEVERAL_SIGNATURES"` | the option `signature` has to say which one to verify                                                                        |
-| `"NOT_ALLOWED"`        | it needs an option: for SHA-1, a small RSA key, a DTD, XPath, a missing URI, a file outside of the document, or its size     |
-| `"NOT_SIGNED"`         | it doesn't cover all of `externalContent`                                                                                    |
-| `"SIGNATURE_MISMATCH"` | the signature wasn't made with the key, or its `SignedInfo` was changed                                                      |
-| `"UNTRUSTED_KEY"`      | the key isn't one that you trust, the signature of its CA is too weak, or `findKey` returned none                            |
-| `"DIGEST_MISMATCH"`    | something that the signature covers was changed after it was signed                                                          |
-| `"CERTIFICATE_PERIOD"` | the signing certificate or its CA has expired, or isn't valid yet; nothing else is wrong                                     |
+| `code`                 |                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `"NO_SIGNATURE"`       | the document isn't signed, or doesn't have the `signature` that you asked for                                            |
+| `"SEVERAL_SIGNATURES"` | the option `signature` has to say which one to verify                                                                    |
+| `"NOT_ALLOWED"`        | it needs an option: for SHA-1, a small RSA key, a DTD, XPath, a missing URI, a file outside of the document, or its size |
+| `"NOT_SIGNED"`         | it doesn't cover all of `externalContent` or `references`                                                                |
+| `"SIGNATURE_MISMATCH"` | the signature wasn't made with the key, or its `SignedInfo` was changed                                                  |
+| `"UNTRUSTED_KEY"`      | the key isn't one that you trust, the signature of its CA is too weak, or `findKey` returned none                        |
+| `"DIGEST_MISMATCH"`    | something that the signature covers was changed after it was signed                                                      |
+| `"CERTIFICATE_PERIOD"` | the signing certificate or its CA has expired, or isn't valid yet; nothing else is wrong                                 |
 
 - The last four are checked in this order. So `"CERTIFICATE_PERIOD"` means that the content wasn't changed, while those above
   `"DIGEST_MISMATCH"` say nothing about it.
@@ -387,9 +527,10 @@ const result = await verifyXmlAsync(xml, {
 - **Anyone can write a KeyInfo.** Use it to choose among keys that you already trust, and never return a certificate or key from it as
   it is.
 - `publicKey` works with whatever is in KeyInfo. Return the certificate, not only its key, so that its validity period is checked.
-  `trustedCertificates` needs the certificate or a `KeyValue` in the document, and not only a key name or a thumbprint.
+  `trustedCertificates` needs the certificate, something that identifies it, or a `KeyValue` in the document, and not only a name.
 - `issuerSerials` has `issuerName` and `serialNumber`, which is decimal, unlike that of an `X509Certificate`. `certificates` are in
-  DER. There are also `subjectNames`, `thumbprints` (SHA-1 of the certificate) and `keyValue`, a public key as a JSON Web Key.
+  DER. There are also `subjectNames`, `thumbprints` (SHA-1 of the certificate), `digests` (other hashes of it, each with `algorithm` and
+  `value`) and `keyValue`, a public key as a JSON Web Key.
 - `certificates` has those in DER that `trustedCertificates` would try. What can't be read is left out. Expect that importing `certificates` and
   `keyValue` can fail, because they aren't checked.
 - Of the security tokens, only a `BinarySecurityToken` that is a single certificate adds to `certificates`, and not a `UsernameToken`, a
@@ -463,7 +604,8 @@ const result = verifyXml(files["META-INF/signatures0.xml"], {
 forged one in its place, and the signature stays valid. So take the data from the result, not from the document:
 
 ```ts
-const result = verifyXml(xml, { key: { trustedCertificates } });
+const idAttributes = [{ localName: "Id", namespaceUri: NAMESPACES.wsu }];
+const result = verifyXml(xml, { key: { trustedCertificates }, idAttributes });
 const [body] = requireSigned(result, [{ localName: "Body", namespaceUri: "http://schemas.xmlsoap.org/soap/envelope/" }]);
 handleMessage(body.getSignedContent());
 ```
@@ -520,7 +662,7 @@ The methods are `signXml`, `signXmlAsync` and `signXmlStream`, and `verifyXml`, 
 each document, and all others to the constructor:
 
 - `Signer`: `references`, `location`, `id`, `signatureValueId`, `objects`, `keyInfo.id` and `keyInfo.xml`
-- `Verifier`: `signature` and `externalContent`
+- `Verifier`: `signature`, `references` and `externalContent`
 
 An option that doesn't exist, or that is in the wrong place, is an error. It is only ignored if the options object inherits it, or is an
 instance of a class of your own.
@@ -610,19 +752,20 @@ loaded.
 All functions that read a document reject what is over one of these limits. The option `limits` changes them:
 
 ```ts
-const verifier = new Verifier({ key: { trustedCertificates }, limits: { maxReferences: 200, budget: false } });
+const verifier = new Verifier({ key: { trustedCertificates }, limits: { maxSize: 5_000_000 } });
 ```
 
-|                   | Default       |                                                                                     |
-| ----------------- | ------------- | ----------------------------------------------------------------------------------- |
-| `maxSize`         | 1,000,000,000 | bytes of the document, as UTF-8 and without `externalContent`                       |
-| `maxReferences`   | 100           | references of a signature                                                           |
-| `maxTransforms`   | 100           | transforms of a reference                                                           |
-| `maxCertificates` | 20            | certificates in a KeyInfo                                                           |
-| `budget`          | `true`        | whether to reject what takes [too much work or memory](#what-is-supported)          |
+|                   | Default       |                                                                            |
+| ----------------- | ------------- | -------------------------------------------------------------------------- |
+| `maxSize`         | 1,000,000,000 | bytes of the document, as UTF-8 and without `externalContent`              |
+| `maxReferences`   | 100           | references of a signature                                                  |
+| `maxTransforms`   | 100           | transforms of a reference                                                  |
+| `maxCertificates` | 20            | certificates in a KeyInfo, or entries of one kind that identify some       |
+| `budget`          | `true`        | whether to reject what takes [too much work or memory](#what-is-supported) |
 
-**The option only exists for tests.** We don't recommend raising any limit above its default, or switching off the budget: they protect you
-from documents that are made to take too much time or memory. The [limits of the parser](#what-is-supported) can't be changed.
+Lower them as you like, such as `maxSize` to that of the largest document that you expect. **We don't recommend raising any of them above its
+default, or switching off the budget, except in tests**: they protect you from documents that are made to take too much time or memory. The
+[limits of the parser](#what-is-supported) can't be changed.
 
 ## Browsers
 
@@ -671,13 +814,15 @@ With a Content Security Policy, `script-src` needs `'wasm-unsafe-eval'`, and `co
 - The signature algorithm must match a `CryptoKey`, including the hash for RSA and HMAC, which is also the default for signing.
 - `keyInfo.certificates` are PEM strings or DER bytes. With `keyInfo.keyValue`, a `CryptoKey` has to be extractable.
 - The certificate in the result is DER bytes, and `getSignedContent()` returns a `Promise<Uint8Array>`.
-- DSA and truncated HMACs aren't supported, and neither are RSASSA-PSS, Ed25519 and secp256k1 keys: a certificate with one never matches, and
-  what a CA with one has issued isn't accepted. The same applies to what a CA signed with RSASSA-PSS and SHA-1, or another hash for the mask.
-  None of these affect the other certificates.
+- DSA and truncated HMACs aren't supported, and neither are RSASSA-PSS, Ed25519 and secp256k1 keys: when verifying, a certificate with one never
+  matches, and what a CA with one has issued isn't accepted. The same applies to what a CA signed with RSASSA-PSS and SHA-1, or another hash
+  for the mask. None of these affect the other certificates.
+- To sign with RSA-PSS, `keyInfo.certificates` can have a certificate that is only for RSASSA-PSS, but browsers can't verify with it.
 - In KeyInfo, a certificate with such a key counts as one that can't be read, so a `KeyValue` next to it is used, unlike in Node.js. The two
   also differ in which malformed certificates they can read.
 - A trusted certificate only counts as that of a CA if it is encoded strictly in DER.
-- A `Signer` or a `Verifier` only imports its keys with the first document, so an unusable one may only be an error then.
+- A `Signer` or a `Verifier` only imports its keys with the first document, so an unusable one may only be an error then,
+  and so may `keyInfo.certificates` of which none belongs to the key.
 - The document and the options are copied when you call a function, so you can change them while you wait for the result.
 - [Streams](#streams) and `WorkerPool` are only in Node.js. Read a file or a response first, as bytes, so that its encoding is known:
   `new Uint8Array(await file.arrayBuffer())`.
@@ -688,14 +833,14 @@ With a Content Security Policy, `script-src` needs `'wasm-unsafe-eval'`, and `co
 
 ## What is supported
 
-|                  |                                                                                                                                                                                            |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Signatures       | RSA, RSA-PSS, ECDSA and HMAC with SHA-256, SHA-384 or SHA-512; RSA and HMAC with SHA-1; ECDSA and DSA with SHA-1 (only for verifying)                                                      |
-| Digests          | SHA-1, SHA-256, SHA-384, SHA-512                                                                                                                                                           |
-| Canonicalization | C14N 1.0, C14N 1.1 and exclusive C14N 1.0, all also with comments; `InclusiveNamespaces`                                                                                                   |
-| Transforms       | enveloped-signature, a subset of XPath and XPath Filter 2.0, any canonicalizations and base64; up to 100 for each reference                                                                |
-| References       | the whole document, or an element by ID, also as an XPointer (only for verifying); [files that you give](#files-outside-of-the-document) (only for verifying); up to 100                   |
-| KeyInfo          | `X509Certificate` (up to 20), `KeyValue` (RSA, EC, and DSA only for verifying), `SecurityTokenReference`; not `RetrievalMethod`, `KeyInfoReference`, `DEREncodedKeyValue` and `X509Digest` |
+|                  |                                                                                                                                                                                                                                                 |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Signatures       | RSA, RSA-PSS, ECDSA and HMAC with SHA-256, SHA-384 or SHA-512; RSA and HMAC with SHA-1; ECDSA and DSA with SHA-1 (only for verifying)                                                                                                           |
+| Digests          | SHA-1, SHA-256, SHA-384, SHA-512                                                                                                                                                                                                                |
+| Canonicalization | C14N 1.0, C14N 1.1 and exclusive C14N 1.0, all also with comments; `InclusiveNamespaces`                                                                                                                                                        |
+| Transforms       | enveloped-signature, a subset of XPath and XPath Filter 2.0, any canonicalizations and base64; up to 100 for each reference                                                                                                                     |
+| References       | the whole document, or an element by ID, also as an XPointer (only for verifying), or [as you say](#references-with-an-empty-uri-or-none); [files that you give](#files-outside-of-the-document) (only for verifying); up to 100                |
+| KeyInfo          | `X509Certificate` (up to 20), `KeyValue` (RSA, EC, and DSA only for verifying), `SecurityTokenReference`, and [what identifies a certificate](#identifying-the-certificate); not `RetrievalMethod`, `KeyInfoReference` and `DEREncodedKeyValue` |
 
 - Malformed documents are rejected, not repaired. So are those with another XML version than 1.0, and strings with half of a surrogate
   pair.

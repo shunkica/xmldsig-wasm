@@ -2,26 +2,17 @@ import type { Budget } from "./budget.ts";
 import { XmlSignatureError } from "./errors.ts";
 import { readKeyValue } from "./key-value.ts";
 import type { PublicJwk } from "./key-value.ts";
-import {
-    base64Content,
-    certificateElements,
-    certificateSources,
-    childrenNamed,
-    isNamed,
-    keyIdentifiers,
-    onlyChild,
-    textContent,
-    tryRead
-} from "./signature.ts";
-import type { Fragment, SecurityTokens } from "./signature.ts";
+import { base64Content, certificateElements, childrenNamed, getAlgorithm, isNamed, onlyChild, textContent, tryRead } from "./signature.ts";
+import type { Fragment, IdentifierElements, SecurityTokens } from "./signature.ts";
 import { date, flag, listOf, material, method, object } from "./snapshot.ts";
 import type { Read } from "./snapshot.ts";
 import { NAMESPACES } from "./uris.ts";
 
 /**
  * What a KeyInfo says about the key. **Anyone can write this**: only use it to find a key or certificate that you already trust. What is
- * missing or can't be read is left out. More certificates than `limits.maxCertificates` are an error, and so are several tokens that it can
- * refer to, unless it has certificates itself: then no token is used.
+ * missing or can't be read is left out. More certificates than `limits.maxCertificates` are an error, and so are more serial numbers, names or
+ * anything else of one kind that identifies them. So are several tokens that it can refer to, unless it has certificates itself: then no token
+ * is used.
  */
 export interface KeyInfoDetails {
     /**
@@ -37,6 +28,8 @@ export interface KeyInfoDetails {
     subjectKeyIds: Uint8Array<ArrayBuffer>[];
     /** SHA-1 of the certificate in DER, from a SecurityTokenReference. */
     thumbprints: Uint8Array<ArrayBuffer>[];
+    /** Other hashes of the certificate in DER, from X509Digest. The algorithm is usually one of `DIGEST`. */
+    digests: { algorithm: string; value: Uint8Array<ArrayBuffer> }[];
     /**
      * The public key in a KeyValue. Undefined if there is none, if it can't be read, and for a DSA key. It isn't checked, so importing it can
      * fail.
@@ -83,8 +76,8 @@ export type KeyOptions<PublicKeyInput, SecretInput, CertificateInput> = OneKey<
     | { secret: SecretInput }
     /**
      * The certificate in KeyInfo, if it is one of these, was issued directly by one of them, or has one of `trustedKeys`. Without a
-     * certificate, a KeyValue, if it is one of `trustedKeys` or the key of one of these. Add certificates that are renewed, even if they
-     * keep their key.
+     * certificate, the one of these that KeyInfo identifies by its serial number, SubjectKeyIdentifier or hash, or a KeyValue, if it is one
+     * of `trustedKeys` or the key of one of these. Add certificates that are renewed, even if they keep their key.
      *
      * **Any of these that is marked as a CA can issue others, with any name.** `openssl req -x509` marks certificates that way by default.
      */
@@ -159,34 +152,54 @@ export function readKeySource<Key extends object>(key: Key): Key {
     return keyOptions(key, "key");
 }
 
+/** Without those that can't be read: a key can be found by the others. */
+const readAll = <Content>(fragments: readonly Fragment[], read: (fragment: Fragment) => Content | undefined, budget: Budget): Content[] =>
+    fragments.map(fragment => tryRead(fragment, read, budget)).filter(content => content !== undefined);
+
+const text = (fragment: Fragment) => textContent(fragment).trim();
+
+/** What a KeyInfo says about a certificate that it may not have. */
+type CertificateIdentifiers = Pick<KeyInfoDetails, "issuerSerials" | "subjectKeyIds" | "thumbprints" | "digests">;
+
+/** What can be looked for in a list of certificates. */
+export function readIdentifiers({ issuerSerials, subjectKeyIds, thumbprints, digests }: IdentifierElements, budget: Budget): CertificateIdentifiers {
+    const issuerSerial = (fragment: Fragment) => ({
+        issuerName: text(onlyChild(fragment, "X509IssuerName")),
+        serialNumber: text(onlyChild(fragment, "X509SerialNumber"))
+    });
+    const digest = (fragment: Fragment) => ({ algorithm: getAlgorithm(fragment), value: base64Content(fragment) });
+    return {
+        issuerSerials: readAll(issuerSerials, issuerSerial, budget),
+        // X509SKI can be empty, for a certificate without the extension
+        subjectKeyIds: readAll(subjectKeyIds, base64Content, budget),
+        thumbprints: readAll(thumbprints, base64Content, budget),
+        digests: readAll(digests, digest, budget)
+    };
+}
+
 /** @param tokens of the document. KeyInfo can also refer to another kind of token, such as a UsernameToken or a SAML assertion. */
 export function describeKeyInfo(keyInfo: Fragment | undefined, budget: Budget, tokens: SecurityTokens): KeyInfoDetails {
     if (!keyInfo) {
-        return { certificates: [], keyNames: [], issuerSerials: [], subjectNames: [], subjectKeyIds: [], thumbprints: [], keyValue: undefined };
+        return {
+            certificates: [],
+            keyNames: [],
+            issuerSerials: [],
+            subjectNames: [],
+            subjectKeyIds: [],
+            thumbprints: [],
+            digests: [],
+            keyValue: undefined
+        };
     }
-    const { elements, additional } = certificateElements(keyInfo, tokens, budget);
-    const { x509Data, tokenReferences } = certificateSources(keyInfo);
-    const identifiers = (type: Parameters<typeof keyIdentifiers>[1]) =>
-        tokenReferences.flatMap(tokenReference => keyIdentifiers(tokenReference, type));
-    const inX509Data = (name: string) => x509Data.flatMap(data => childrenNamed(data, name));
-    /** Without those that can't be read: a key can be found by the others. */
-    const readAll = <Content>(fragments: readonly Fragment[], read: (fragment: Fragment) => Content | undefined): Content[] =>
-        fragments.map(fragment => tryRead(fragment, read, budget)).filter(content => content !== undefined);
-    const text = (fragment: Fragment) => textContent(fragment).trim();
+    const { elements, additional, identifiers } = certificateElements(keyInfo, tokens, budget);
     const certificate = (fragment: Fragment) =>
         isNamed(fragment.element, "BinarySecurityToken", NAMESPACES.wsse) ? tokens.certificateIn(fragment) : base64Content(fragment);
     const [keyValue] = childrenNamed(keyInfo, "KeyValue");
     return {
-        certificates: readAll([...elements, ...additional], certificate),
-        keyNames: readAll(childrenNamed(keyInfo, "KeyName"), text),
-        issuerSerials: readAll(inX509Data("X509IssuerSerial"), issuerSerial => ({
-            issuerName: text(onlyChild(issuerSerial, "X509IssuerName")),
-            serialNumber: text(onlyChild(issuerSerial, "X509SerialNumber"))
-        })),
-        subjectNames: readAll(inX509Data("X509SubjectName"), text),
-        // X509SKI can be empty, for a certificate without the extension
-        subjectKeyIds: readAll([...inX509Data("X509SKI"), ...identifiers("X509SubjectKeyIdentifier")], base64Content),
-        thumbprints: readAll(identifiers("ThumbprintSHA1"), base64Content),
+        certificates: readAll([...elements, ...additional], certificate, budget),
+        keyNames: readAll(childrenNamed(keyInfo, "KeyName"), text, budget),
+        subjectNames: readAll(identifiers.subjectNames, text, budget),
+        ...readIdentifiers(identifiers, budget),
         keyValue: keyValue && tryRead(keyValue, readKeyValue, budget)
     };
 }

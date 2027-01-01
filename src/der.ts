@@ -34,4 +34,9 @@ export class DerSequence {
         }
         return this.bytes.subarray(withHeader ? start : offset, this.offset);
     }
+
+    /** The fields of the SEQUENCE that comes next. */
+    enter(): DerSequence {
+        return new DerSequence(this.take(0x30));
+    }
 }

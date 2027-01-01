@@ -31,7 +31,7 @@ describe("Signer", () => {
             [enveloped, documents],
             [withAllKeyInfo, documents],
             [soapOptions, [SOAP, SOAP.replace("Pošiljka", "Pismo"), SOAP]],
-            [xadesOptions, documents.map((_, i) => UBL.replace("<Invoice ", `<Invoice Id="_${i}" `))]
+            [xadesOptions, documents.map((_, i) => UBL.replace("<Invoice ", `<Invoice xml:id="_${i}" `))]
         ] as [SignOptions, string[]][]) {
             const [ofSigner, ofSignature] = split(options);
             const signer = new Signer(ofSigner);
@@ -109,15 +109,15 @@ describe("Verifier", () => {
         const verifier = new Verifier(trusted);
         const { transforms } = references[0];
         const sign = (xml: string, name: string) =>
-            signXml(xml, { ...enveloped, id: name, references: [{ target: { localName: name }, transforms }] });
+            signXml(xml, { ...enveloped, id: name, references: [{ target: { localName: name, namespaceUri: null }, transforms }] });
         const signed = sign(sign("<r><a>1</a><b>2</b></r>", "a"), "b").replace("<b ", "<b x='' ");
 
         assert.match(String(outcome(verifier.verifyXml(signed))), /more than one signature/);
         assert.deepEqual(outcome(verifier.verifyXml(signed, { signature: { id: "a" } })), ["r/a"]);
         assert.match(String(outcome(verifier.verifyXml(signed, { signature: { index: 1 } }))), /was changed/);
-        assert.deepEqual(outcome(await verifier.verifyXmlStream(streamOf(signed), { signature: "first" })), ["r/a"]);
+        assert.deepEqual(outcome(await verifier.verifyXmlStream(streamOf(signed), { signature: { index: 0 } })), ["r/a"]);
 
-        const result = verifier.verifyXml(signed, { signature: "first" });
+        const result = verifier.verifyXml(signed, { signature: { index: 0 } });
         assert.ok(result.valid);
         assert.match(result.references[0].getSignedContent().toString(), /^<a Id="[^"]+">1<\/a>$/);
     });

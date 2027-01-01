@@ -1,6 +1,7 @@
 import { digestName, findAlgorithm, hashSize, isHmac, rejectSha1 } from "./algorithms.ts";
 import type { SignatureMethod } from "./algorithms.ts";
 import { Budget, ITEM_SIZE, WORK_STEP } from "./budget.ts";
+import { equalBytes } from "./bytes.ts";
 import { ancestorsOf, pathOf } from "./element-path.ts";
 import type { ElementPath } from "./element-path.ts";
 import { errorIn, notAllowed, XmlSignatureError } from "./errors.ts";
@@ -10,12 +11,13 @@ import { getAttribute, parse, qualifiedName, readSource } from "./parse.ts";
 import type { ElementNode, EventFilter, XmlSource } from "./parse.ts";
 import { collectHashes, ReferenceVisitor } from "./references.ts";
 import type { CreateHash, Hash } from "./references.ts";
-import { DEFAULT_ID_ATTRIBUTES, idsOf, idsOfFragment, idsOfXPointer, isExternal, namesOf } from "./select.ts";
-import type { IdAttribute } from "./select.ts";
+import { describe, ElementFinder, filterFor, idsOf, idsOfFragment, idsOfXPointer, isExternal, withIdHint } from "./select.ts";
+import type { ElementSelector, IdAttribute, ReferenceTarget } from "./select.ts";
 import {
     base64Content,
     canonicalizeSignedInfo,
     certificateSources,
+    limitedSources,
     checkSequence,
     childrenNamed,
     getAlgorithm,
@@ -35,11 +37,14 @@ import type { Transform, XPathExpression } from "./transforms.ts";
 import { NAMESPACES, SIGNATURE, TRANSFORM } from "./uris.ts";
 import type { DigestUri, XPathTransformUri } from "./uris.ts";
 import { PIECE_SIZE } from "./xml-parser.ts";
-import { isOmitted, namespacesOf, omissionFilter } from "./xpath.ts";
+import { isOmitted, namespacesOf } from "./xpath.ts";
 import type { MergedOmissions, Namespaces } from "./xpath.ts";
 
 export interface VerificationSettings {
-    /** Attributes that hold element IDs. Default: `Id`, `ID` and `id`, in any namespace. */
+    /**
+     * Attributes that hold the IDs of elements. Needed if a signature refers to an element by its ID, and to choose one by that. The `Id` of
+     * XMLDSig elements that have one by its schema always counts, but not that of other standards in the signature, such as XAdES.
+     */
     idAttributes?: readonly IdAttribute[];
     /** Accept SHA-1 in signatures and digests. */
     allowSha1?: boolean;
@@ -60,9 +65,7 @@ export interface VerificationSettings {
      * the result, or give `requireSigned` what it `mayOmit`. See the README for the supported expressions.
      */
     allowXPath?: boolean;
-    /** Accept one Reference without a URI, and take it for the document element. */
-    allowMissingUri?: boolean;
-    /** Only for tests: what is rejected as too much. */
+    /** What is rejected as too much. Lower it as you like, but we don't recommend raising it. */
     limits?: Limits;
 }
 
@@ -70,6 +73,11 @@ export interface VerificationSettings {
 export interface VerificationOptions {
     /** Default: the only signature. It is an error if there are several. */
     signature?: SignatureSelector;
+    /**
+     * What a Reference with an empty URI or without one stands for, if the format says so: one for each of these. An empty URI doesn't stand
+     * for the whole document then. A Reference without a URI is only accepted if it is here. **All of these have to be in the signature.**
+     */
+    references?: readonly ReferenceTarget[];
     /**
      * The content of what the signature covers outside of the document, such as the files of an ASiC container, by the exact URI in the
      * Reference. Nothing is ever looked up or loaded. **All of it has to be signed**: anything here that the signature doesn't cover is an error.
@@ -83,7 +91,8 @@ export interface VerificationOptions {
 export interface VerifiedReference<Content = unknown> {
     /**
      * The URI of the Reference: "" or "#xpointer(/)" for the whole document, "#" and an ID or "#xpointer(id('…'))" for an element, and
-     * anything else for what is in `externalContent`. Undefined only with `allowMissingUri`.
+     * anything else for what is in `externalContent`. Undefined if there is none. For that and "", the option `references` can say something
+     * else: the `path` shows what was signed.
      */
     uri: string | undefined;
     type: string | undefined;
@@ -212,16 +221,21 @@ export async function prepareStreamVerification<H extends Hash>(
 /**
  * The octets to sign for a new signature. Fails if verifying couldn't read it.
  *
- * @param source has it with any SignatureValue
+ * @param source has it with any SignatureValue, and with the KeyInfo if that may have too many certificates
  * @param parent of the signature in the document
+ * @param references as for verifying it
  */
-export function readSignedData(source: XmlSource, parent: ElementNode): Uint8Array<ArrayBuffer> {
-    const finder = new SignatureFinder("first");
+export function readSignedData(source: XmlSource, parent: ElementNode, references: readonly ReferenceTarget[]): Uint8Array<ArrayBuffer> {
+    const finder = new SignatureFinder({ index: 0 });
     parse(source, finder);
     // no reference is digested, so nothing calls update()
     /* node:coverage ignore next */
     const createHash = () => ({ update() {} });
-    return readSignature(finder, { allowSha1: true }, createHash, parent).data;
+    const { data, keyInfo } = readSignature(finder, { allowSha1: true, references }, createHash, parent);
+    if (keyInfo) {
+        limitedSources(keyInfo, finder.budget.limits);
+    }
+    return data;
 }
 
 /** @param parent of the signature, if that isn't in the document that was parsed */
@@ -240,12 +254,18 @@ function readSignature<H extends Hash>(finder: SignatureFinder, options: Options
         getInclusiveNamespaces(method, budget),
         element
     );
-    budget.spend(hashCount(keyInfo, limits) * data.length);
+    budget.spend(signerCount(keyInfo, limits) * (data.length + signatureValue.text.bytes.length));
     const { signatureMethod, elements } = readSignedInfo(parseSignedInfo(data, budget), options, limits);
     const references = createReferences(elements, element, budget, options, add);
     for (const uri of options.externalContent?.keys() ?? []) {
         if (!references.some(reference => reference.uri === uri)) {
             throw new XmlSignatureError(`The signature doesn't cover "${uri}", which is in externalContent`, { code: "NOT_SIGNED" });
+        }
+    }
+    for (const { uri } of options.references ?? []) {
+        if (!references.some(reference => (reference.uri ?? null) === uri)) {
+            const missing = uri === null ? "without a URI" : "with an empty URI";
+            throw new XmlSignatureError(`The signature has no Reference ${missing}, which is in the option references`, { code: "NOT_SIGNED" });
         }
     }
     if (!parent) {
@@ -270,8 +290,12 @@ function readSignature<H extends Hash>(finder: SignatureFinder, options: Options
     };
 }
 
-/** How often verifying may hash SignedInfo, once for each certificate in KeyInfo. Up to the default limit, the number there doesn't matter. */
-function hashCount(keyInfo: Fragment | undefined, { maxCertificates }: Required<Limits>): number {
+/**
+ * With how many keys the signature may be verified, which hashes SignedInfo, and in browsers copies the signature value: with that of each
+ * certificate in KeyInfo. Up to the default limit, the number there doesn't matter. Trusted certificates that KeyInfo only identifies are counted
+ * when they are found.
+ */
+function signerCount(keyInfo: Fragment | undefined, { maxCertificates }: Required<Limits>): number {
     if (maxCertificates <= DEFAULT_LIMITS.maxCertificates) {
         return maxCertificates;
     }
@@ -380,7 +404,6 @@ function readInteger(text: string): number {
 
 /** A Reference, with the digest that was signed. */
 abstract class SignedReference {
-    /** Undefined for the document element. */
     readonly uri: string | undefined;
     /** The DigestValue. */
     readonly expected: Uint8Array;
@@ -423,7 +446,7 @@ abstract class SignedReference {
     }
 
     result(digest: Uint8Array): ReferenceDetails {
-        if (digest.length !== this.expected.length || !digest.every((byte, i) => byte === this.expected[i])) {
+        if (!equalBytes(digest, this.expected)) {
             throw new XmlSignatureError(`The content of the reference ${this.description} was changed after it was signed${this.mismatchHint()}`, {
                 code: "DIGEST_MISMATCH"
             });
@@ -477,8 +500,10 @@ class ExternalReference extends SignedReference {
 class ReferenceToVerify extends SignedReference {
     /** Whether it is to the whole document. */
     readonly isDocument: boolean;
-    /** The element has one of these IDs. Empty for the whole document or the document element. */
+    /** The element has one of these IDs. Empty if it isn't found by the URI. */
     readonly ids: readonly string[];
+    /** Undefined unless the caller says what the element is. */
+    readonly selector: ElementSelector | undefined;
     readonly hasComments: boolean;
     /** Whether it has the enveloped-signature transform. */
     readonly enveloped: boolean;
@@ -500,14 +525,16 @@ class ReferenceToVerify extends SignedReference {
 
     constructor(reference: Fragment, signature: ElementNode, budget: Budget, options: Options, createHash: CreateHash, consume?: Consumer) {
         super(reference, options, createHash, consume);
-        const { allowDtd, allowXPath = false, allowMissingUri } = options;
-        if (this.uri === undefined && !allowMissingUri) {
-            throw notAllowed("A Reference without a URI is not accepted, unless allowMissingUri is set");
+        const { allowDtd, allowXPath = false } = options;
+        const target = options.references?.find(({ uri }) => uri === (this.uri ?? null))?.target;
+        if (this.uri === undefined && !target) {
+            throw notAllowed("A Reference without a URI is not accepted, unless the option references says what it stands for");
         }
-        const { ids, isDocument, hasComments } = readUri(this.uri);
+        const { ids, isDocument, hasComments } = target ? { ids: [], isDocument: target === "document", hasComments: false } : readUri(this.uri!);
         this.ids = ids;
         this.isDocument = isDocument;
         this.hasComments = hasComments;
+        this.selector = target === "document" ? undefined : target;
 
         const transforms = readTransforms(optionalChild(reference, "Transforms"), budget, this.assumedPrefixes);
         // prefixes and here() are each looked up in the elements around the signature
@@ -534,7 +561,11 @@ class ReferenceToVerify extends SignedReference {
 
     begin(apex: ElementNode): void {
         if (this.apexIndex !== undefined) {
-            throw new XmlSignatureError(`The document contains more than one element with the signed ID "${this.ids.join('" or "')}"`);
+            throw new XmlSignatureError(
+                this.selector
+                    ? `What the reference ${this.description} stands for is ambiguous, there is more than one: ${describe(this.selector)}`
+                    : `The document contains more than one element with the signed ID "${this.ids.join('" or "')}"`
+            );
         }
         this.apexIndex = apex.index;
         this.setPath(apex);
@@ -569,9 +600,13 @@ class ReferenceToVerify extends SignedReference {
         this.omittedPaths.push(pathOf(element));
     }
 
-    finish(): void {
-        if (this.ids.length > 0 && this.apexIndex === undefined) {
-            throw new XmlSignatureError(`The document doesn't contain the signed element "${this.uri}"`);
+    finish(idAttributes: readonly IdAttribute[]): void {
+        if (!this.isDocument && this.apexIndex === undefined) {
+            const { selector } = this;
+            const message = selector
+                ? `The document doesn't contain what the reference ${this.description} stands for: ${describe(selector)}`
+                : `The document doesn't contain the signed element "${this.uri}"`;
+            throw new XmlSignatureError(withIdHint(message, idAttributes, selector));
         }
         this.pipeline.finish();
     }
@@ -644,12 +679,9 @@ function signedNamespaces(xpath: ElementNode, assumedPrefixes: Set<string>): Nam
 }
 
 /** What a URI in the document refers to. Comments are only signed with an XPointer (https://www.w3.org/TR/xmldsig-core1/#sec-Same-Document). */
-function readUri(uri: string | undefined): Pick<ReferenceToVerify, "ids" | "isDocument" | "hasComments"> {
-    if (!uri) {
-        return { ids: [], isDocument: uri === "", hasComments: false };
-    }
-    if (uri === "#xpointer(/)") {
-        return { ids: [], isDocument: true, hasComments: true };
+function readUri(uri: string): Pick<ReferenceToVerify, "ids" | "isDocument" | "hasComments"> {
+    if (uri === "" || uri === "#xpointer(/)") {
+        return { ids: [], isDocument: true, hasComments: uri !== "" };
     }
     const [, pointer] = /^#xpointer\((.*)\)$/s.exec(uri) ?? [];
     const ids = pointer !== undefined ? idsOfXPointer(pointer) : uri.startsWith("#") ? idsOfFragment(uri.slice(1)) : undefined;
@@ -669,8 +701,11 @@ class ReferenceVerifier extends ReferenceVisitor<ReferenceToVerify> {
     private readonly idAttributes: readonly IdAttribute[];
     private readonly remainder: RemainderCheck;
     private readonly byId = new Map<string, ReferenceToVerify[]>();
-    /** The reference to the document element, if there is one without a URI. */
-    private readonly toRoot: readonly ReferenceToVerify[];
+    /**
+     * Those for which the caller says what they stand for. All with the same URI stand for the same element, which is only looked for once: a
+     * signature can have many, and looking for each of them at every element isn't counted as work.
+     */
+    private readonly bySelector: readonly { readonly finder: ElementFinder; readonly same: readonly ReferenceToVerify[] }[];
     private readonly toDocument: readonly ReferenceToVerify[];
 
     constructor(all: readonly SignedReference[], signature: ElementNode, options: Options, remainder: RemainderCheck) {
@@ -685,16 +720,18 @@ class ReferenceVerifier extends ReferenceVisitor<ReferenceToVerify> {
             all.filter(reference => reference instanceof ExternalReference),
             size
         );
-        this.idAttributes = options.idAttributes ?? DEFAULT_ID_ATTRIBUTES;
-        const { elements, attributes } = omissionFilter(references.map(({ omissions }) => omissions));
-        this.filter = {
-            elements: [...RemainderCheck.ELEMENTS, ...elements],
-            subtrees: [],
-            attributes: [...namesOf(this.idAttributes), ...attributes]
-        };
+        this.idAttributes = options.idAttributes ?? [];
+        this.bySelector = (options.references ?? []).flatMap(({ uri, target }) => {
+            const same = references.filter(reference => (reference.uri ?? null) === uri);
+            return target === "document" || same.length === 0 ? [] : [{ finder: new ElementFinder(target, this.idAttributes), same }];
+        });
+        this.filter = filterFor(
+            [...RemainderCheck.ELEMENTS, ...this.bySelector.flatMap(({ finder }) => finder.names)],
+            this.idAttributes,
+            references.map(({ omissions }) => omissions)
+        );
         this.signatureIndex = signature.index;
         this.remainder = remainder;
-        this.toRoot = references.filter(({ uri }) => uri === undefined);
         for (const reference of references) {
             for (const id of reference.ids) {
                 const same = this.byId.get(id);
@@ -726,7 +763,7 @@ class ReferenceVerifier extends ReferenceVisitor<ReferenceToVerify> {
             }
         }
         const targets = new Set([
-            ...(element.parent === null ? this.toRoot : []),
+            ...this.bySelector.flatMap(({ finder, same }) => (finder.isAt(element) ? same : [])),
             ...idsOf(element, this.idAttributes).flatMap(id => this.byId.get(id) ?? [])
         ]);
         for (const reference of targets) {
@@ -759,7 +796,7 @@ class ReferenceVerifier extends ReferenceVisitor<ReferenceToVerify> {
     finish(): DigestCheck {
         this.remainder.check();
         for (const reference of this.references) {
-            reference.finish();
+            reference.finish(this.idAttributes);
         }
         while (!this.external.next().done) {
             // the caller takes the output, or doesn't have to

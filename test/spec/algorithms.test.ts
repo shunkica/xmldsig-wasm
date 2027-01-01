@@ -6,7 +6,7 @@ import { DIGEST, NAMESPACES, SIGNATURE, signXml, signXmlAsync } from "../../src/
 import { handMade } from "../support/by-hand.ts";
 import { certificateWith } from "../support/certificate.ts";
 import { withOtherSignedInfo } from "../support/documents.ts";
-import { fixture, rootReferences as references, secret, signerCertificate, signerKey, signerPem, verify } from "../support/helpers.ts";
+import { fixture, rootReferences as references, secret, signerCertificate, signerKey, signerPem, verify, idAttributes } from "../support/helpers.ts";
 import { checkBoth } from "../support/issuing.ts";
 import type { Case } from "../support/issuing.ts";
 
@@ -53,7 +53,12 @@ describe("all algorithms", () => {
         ] as const) {
             for (const signatureAlgorithm of algorithms) {
                 for (const digestAlgorithm of Object.values(DIGEST)) {
-                    const signed = signXml("<r/>", { ...signingKey, signatureAlgorithm, references: [{ ...references[0], digestAlgorithm }] });
+                    const signed = signXml("<r/>", {
+                        ...signingKey,
+                        signatureAlgorithm,
+                        references: [{ ...references[0], digestAlgorithm }],
+                        idAttributes
+                    });
                     assert.ok(signed.includes(`<SignatureMethod Algorithm="${signatureAlgorithm}"/>`));
                     assert.ok(signed.includes(`<DigestMethod Algorithm="${digestAlgorithm}"/>`));
                     assert.deepEqual(verify(signed, key, { allowSha1: true }), ["r"], `${signatureAlgorithm} ${digestAlgorithm}`);
@@ -71,7 +76,7 @@ describe("all algorithms", () => {
             [{ privateKey: secp256k1 }, SIGNATURE.ECDSA_SHA256, { publicKey: secp256k1 }],
             [{ secret }, SIGNATURE.HMAC_SHA256, { secret: createSecretKey(secret) }]
         ] as const) {
-            const signed = signXml("<r/>", { ...key, references });
+            const signed = signXml("<r/>", { ...key, references, idAttributes });
             assert.ok(signed.includes(`<SignatureMethod Algorithm="${algorithm}"/>`));
             assert.deepEqual(verify(signed, verifyWith), ["r"]);
         }
@@ -192,7 +197,7 @@ describe("ECDSA (section 6.4.3)", () => {
     test("signs with ECDSA on any curve with any hash", () => {
         for (const privateKey of [createPrivateKey(ecKey), p384, p521, secp256k1]) {
             for (const signatureAlgorithm of [SIGNATURE.ECDSA_SHA256, SIGNATURE.ECDSA_SHA384, SIGNATURE.ECDSA_SHA512]) {
-                const signed = signXml("<r/>", { privateKey, references, signatureAlgorithm });
+                const signed = signXml("<r/>", { privateKey, references, signatureAlgorithm, idAttributes });
                 assert.ok(signed.includes(`<SignatureMethod Algorithm="${signatureAlgorithm}"/>`));
                 assert.deepEqual(verify(signed, { publicKey: privateKey }), ["r"], signatureAlgorithm);
                 const other = signatureAlgorithm === SIGNATURE.ECDSA_SHA256 ? SIGNATURE.ECDSA_SHA384 : SIGNATURE.ECDSA_SHA256;
@@ -322,10 +327,10 @@ describe("keys that are only for RSASSA-PSS", () => {
         ] as const) {
             const { privateKey, publicKey } = pssKeys(restrictions);
             const certificate = certificateWith(publicKey);
-            assert.ok(signXml("<r/>", { privateKey, references }).includes(`<SignatureMethod Algorithm="${usable[0]}"/>`));
+            assert.ok(signXml("<r/>", { privateKey, references, idAttributes }).includes(`<SignatureMethod Algorithm="${usable[0]}"/>`));
             for (const signatureAlgorithm of all) {
                 const hash = `sha${/sha(\d+)/.exec(signatureAlgorithm)![1]}`;
-                const options = { references, signatureAlgorithm, keyInfo: { certificates: [certificate] } };
+                const options = { references, signatureAlgorithm, keyInfo: { certificates: [certificate] }, idAttributes };
                 const external = { publicKey, sign: (data: Uint8Array) => sign(hash, data, { key: privateKey, ...pss }) };
                 if (!(usable as readonly string[]).includes(signatureAlgorithm)) {
                     const message =
@@ -376,11 +381,11 @@ describe("keys that are only for RSASSA-PSS", () => {
 
     test("only uses an RSASSA-PSS key for RSASSA-PSS", () => {
         const { privateKey, publicKey } = pssKeys({});
-        const options = { privateKey, references };
+        const options = { privateKey, references, idAttributes };
         assert.throws(() => signXml("<r/>", { ...options, signatureAlgorithm: SIGNATURE.RSA_SHA256 }), /can't be used with this key, .* RSASSA-PSS$/);
         assert.throws(() => signXml("<r/>", { ...options, signatureAlgorithm: SIGNATURE.ECDSA_SHA256 }), /needs an EC key, not rsa-pss/);
         assert.throws(() => signXml("<r/>", { ...options, keyInfo: { keyValue: true } }), /^XmlSignatureError: An RSASSA-PSS key can't be put into/);
-        const withRsa = signXml("<r/>", { privateKey: signerKey, references });
+        const withRsa = signXml("<r/>", { privateKey: signerKey, references, idAttributes });
         assert.match(verify(withRsa, { publicKey }) as string, /can't be used with this key, .* RSASSA-PSS$/);
     });
 

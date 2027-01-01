@@ -1,5 +1,5 @@
 import { findScheme } from "./algorithms.ts";
-import { concat } from "./bytes.ts";
+import { concat, withoutZeros } from "./bytes.ts";
 import { DerSequence } from "./der.ts";
 import { XmlSignatureError } from "./errors.ts";
 
@@ -81,11 +81,8 @@ export async function signExternally(
 function concatenated(der: Uint8Array<ArrayBuffer>, size: number): Uint8Array<ArrayBuffer> {
     try {
         const outer = new DerSequence(der);
-        const integers = new DerSequence(outer.take(0x30));
-        const numbers = [integers.take(0x02), integers.take(0x02)].map(digits => {
-            const first = digits.findIndex(byte => byte !== 0);
-            return digits.subarray(first === -1 ? digits.length : first);
-        });
+        const integers = outer.enter();
+        const numbers = [integers.take(0x02), integers.take(0x02)].map(withoutZeros);
         if (outer.tag === undefined && integers.tag === undefined && numbers.every(({ length }) => length <= size)) {
             return concat(numbers.flatMap(number => [new Uint8Array(size - number.length), number]));
         }

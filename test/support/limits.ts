@@ -2,7 +2,7 @@
 import { verifyXmlStream } from "../../src/index.ts";
 import type { ReferenceOptions, TransformUri, VerifyOptions } from "../../src/index.ts";
 import { outcomes } from "./everywhere.ts";
-import { outcome, publicPem, streamOf, verify } from "./helpers.ts";
+import { idAttributes, outcome, publicPem, streamOf, verify } from "./helpers.ts";
 
 export const tooComplex = /The document is too complex: it would take /;
 export const tooMuchMemory = /it would take too much memory/;
@@ -21,7 +21,7 @@ export const referencesTo = (count: number, transforms: TransformUri[]): Referen
 /** The outcome in memory and in a stream. */
 export const inMemoryAndStreamed = async (xml: string, key: VerifyOptions["key"], options: Partial<VerifyOptions> = {}) => [
     verify(xml, key, options),
-    outcome(await verifyXmlStream(streamOf(xml), { ...options, key }))
+    outcome(await verifyXmlStream(streamOf(xml), { idAttributes, ...options, key }))
 ];
 
 /** Why a document is invalid, from each entry and as a stream. */

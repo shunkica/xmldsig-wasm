@@ -16,7 +16,7 @@ import {
     UNKNOWN_KEY
 } from "../support/certificate.ts";
 import { pool } from "../support/everywhere.ts";
-import { enveloped, outcome, signerKey, streamOf, verify } from "../support/helpers.ts";
+import { enveloped, outcome, signerKey, streamOf, verify, idAttributes } from "../support/helpers.ts";
 import { CA, caOf, checkBoth, ec, issued, issuedBy, problemIn, rsa, signedWithCertificate, toPem, trusts, UNTRUSTED } from "../support/issuing.ts";
 import type { Case } from "../support/issuing.ts";
 
@@ -97,11 +97,11 @@ describe("signature of the CA (sections 4.1.1 and 6.1.3)", () => {
         ] as const) {
             for (const key of [known, { findKey: () => known }]) {
                 assert.match(String(verify(xml, key, { allowSha1Certificates })), expected);
-                assert.match(String(outcome(await verifyXmlAsync(xml, { key, allowSha1Certificates }))), expected);
-                assert.match(String(outcome(await verifyXmlStream(streamOf(xml), { key, allowSha1Certificates }))), expected);
+                assert.match(String(outcome(await verifyXmlAsync(xml, { key, allowSha1Certificates, idAttributes }))), expected);
+                assert.match(String(outcome(await verifyXmlStream(streamOf(xml), { key, allowSha1Certificates, idAttributes }))), expected);
             }
-            assert.match(String(outcome(await pool.verifyXml(xml, { key: known, allowSha1Certificates }))), expected);
-            assert.match(String(outcome(await pool.verifyXmlStream(streamOf(xml), { key: known, allowSha1Certificates }))), expected);
+            assert.match(String(outcome(await pool.verifyXml(xml, { key: known, allowSha1Certificates, idAttributes }))), expected);
+            assert.match(String(outcome(await pool.verifyXmlStream(streamOf(xml), { key: known, allowSha1Certificates, idAttributes }))), expected);
         }
     });
 });
@@ -135,7 +135,7 @@ describe("parameters of RSASSA-PSS (RFC 4055, section 3.1)", () => {
             ["a large one", withSalt(32, [0x7f, 0xff]), key, UNTRUSTED]
         ]);
         // OpenSSL ignores what doesn't fit into 32 bits
-        assert.equal(problemIn(await web.verifyXml(withSalt(32, [1, 0, 0, 0, 32]), { key })), UNTRUSTED);
+        assert.equal(problemIn(await web.verifyXml(withSalt(32, [1, 0, 0, 0, 32]), { key, idAttributes })), UNTRUSTED);
     });
 });
 

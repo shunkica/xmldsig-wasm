@@ -7,7 +7,7 @@ import { hmacKey, signatureWith, verifyHmac, xpathElement } from "../support/by-
 import type { Reference } from "../support/by-hand.ts";
 import { refusesToSign } from "../support/documents.ts";
 import { external } from "../support/everywhere.ts";
-import { ENVELOPED_SIGNATURE, EXCLUSIVE_C14N, MB, outcome, secret, signStream, streamOf, verify } from "../support/helpers.ts";
+import { ENVELOPED_SIGNATURE, EXCLUSIVE_C14N, MB, outcome, secret, signStream, streamOf, verify, idAttributes } from "../support/helpers.ts";
 import { many, manyNamespaces, referencesTo } from "../support/limits.ts";
 import { details, optionsFor, permissive, publicKeyOnly, xpathTransform } from "../support/xpath.ts";
 
@@ -15,7 +15,8 @@ const { BASE64, C14N } = TRANSFORM;
 
 describe("number of transforms", () => {
     test("limits the number of transforms of a reference", () => {
-        const sign = (count: number) => signXml('<r><a Id="i0"/></r>', { secret, references: referencesTo(1, Array(count).fill(C14N)) });
+        const sign = (count: number) =>
+            signXml('<r><a Id="i0"/></r>', { secret, references: referencesTo(1, Array(count).fill(C14N)), idAttributes });
         assert.deepEqual(verifyHmac(sign(100)), ["r/a"]);
         assert.throws(() => sign(101), /can't have more than 100 transforms/);
 
@@ -32,12 +33,12 @@ describe("number of transforms", () => {
     });
 
     test("canonicalizes several times however long a text is", async () => {
-        const options = { secret, references: [{ target: { id: "1" }, transforms: [EXCLUSIVE_C14N, C14N] }] };
+        const options = { secret, references: [{ target: { id: "1" }, transforms: [EXCLUSIVE_C14N, C14N] }], idAttributes };
         // libxml2 has a limit of 10 MB for a text in one piece, which would apply if what is canonicalized was parsed again
         const xml = `<r><a Id="1">${"y".repeat(11 * MB)}</a></r>`;
         const signed = await signStream(streamOf(xml), options);
         assert.equal(signed, signXml(xml, options));
-        assert.ok((await verifyXmlStream(streamOf(signed), { key: hmacKey })).valid);
+        assert.ok((await verifyXmlStream(streamOf(signed), { key: hmacKey, idAttributes })).valid);
     });
 });
 
@@ -70,7 +71,8 @@ describe("base64", () => {
         // libxml2 only parses the tag once more follows it
         const text = Buffer.from(`<d><e${namespaces}>${"x".repeat(20_000)}</e></d>`).toString("base64");
         const xml = `<r><!--${" ".repeat(9_000_000)}--><a Id="a">${text}</a></r>`;
-        const signWith = (references: number) => signXml(xml, { secret, references: Array(references).fill({ target: { id: "a" }, transforms }) });
+        const signWith = (references: number) =>
+            signXml(xml, { secret, references: Array(references).fill({ target: { id: "a" }, transforms }), idAttributes });
         assert.match(signWith(5), /<Signature /);
         assert.throws(() => signWith(25), /too much memory/);
     });
@@ -80,7 +82,7 @@ describe("base64", () => {
         for (const content of [`<d>${"x".repeat(300_000)}</d>`, `<d${longNames}/>`]) {
             const text = Buffer.from(content).toString("base64");
             const xml = `<r>${many(100, i => `<a Id="i${i}">${text}</a>`)}</r>`;
-            const signed = signXml(xml, { secret, references: referencesTo(100, transforms) });
+            const signed = signXml(xml, { secret, references: referencesTo(100, transforms), idAttributes });
             assert.equal((verifyHmac(signed) as string[]).length, 100);
         }
     });

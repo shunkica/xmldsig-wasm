@@ -1,6 +1,6 @@
 export { init } from "./web-parser.ts";
 export { Signer, signXml } from "./web-sign.ts";
-export type { ObjectOptions, ReferenceOptions, SignatureOptions, XPathTransform } from "./sign.ts";
+export type { ObjectOptions, ReferenceOptions, SignatureOptions, X509DataItem, XPathTransform } from "./sign.ts";
 export type { SignerOptions, SignOptions } from "./web-sign.ts";
 export { Verifier, verifyXml } from "./web-verify.ts";
 export { listSignatures } from "./web-list.ts";
@@ -20,7 +20,8 @@ export { canonicalizeXml } from "./web-canonicalize.ts";
 export type { CanonicalizeOptions } from "./canonicalize.ts";
 export { XmlParseError, XmlSignatureError } from "./errors.ts";
 export type { XmlSignatureErrorCode } from "./errors.ts";
-export type { ElementSelector, IdAttribute } from "./select.ts";
+export { ANY_NAMESPACE } from "./select.ts";
+export type { AnyNamespace, ElementSelector, ElementStep, IdAttribute, ReferenceTarget } from "./select.ts";
 export type { SignatureSelector } from "./signature.ts";
 export { CANONICALIZATION, DIGEST, NAMESPACES, SIGNATURE, TRANSFORM } from "./uris.ts";
 export type { CanonicalizationUri, DigestUri, SignatureUri, TransformUri, XPathTransformUri } from "./uris.ts";

@@ -128,7 +128,7 @@ describe("namespace names", () => {
     });
 
     test("counts the messages about namespace names that aren't URIs", async () => {
-        const signed = signXml("<r><b/></r>", { ...enveloped, ...withReference({ localName: "b" }) });
+        const signed = signXml("<r><b/></r>", { ...enveloped, ...withReference({ localName: "b", namespaceUri: null }) });
         for (const [name, expected] of [
             ["u:u", ["r/b"]],
             ["é", tooComplex]

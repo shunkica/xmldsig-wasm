@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { CANONICALIZATION, signXml, TRANSFORM, verifyXml } from "../../src/index.ts";
 import type { SignOptions } from "../../src/index.ts";
 import { refusesToSign, withReference } from "../support/documents.ts";
-import { enveloped, ENVELOPED_SIGNATURE, EXCLUSIVE_C14N, secret, signStream, streamOf, trusted, verify } from "../support/helpers.ts";
+import { enveloped, ENVELOPED_SIGNATURE, EXCLUSIVE_C14N, secret, signStream, streamOf, trusted, verify, idAttributes } from "../support/helpers.ts";
 import { manyNamespaces, nested } from "../support/limits.ts";
 
 describe("limits", () => {
@@ -16,7 +16,8 @@ describe("limits", () => {
             const xml = `${allowDtd ? "<!DOCTYPE r []>" : ""}<r><a/></r>`;
             for (const idAttribute of [(name: string) => name, (prefix: string) => ({ localName: "Id", namespaceUri: "urn:x", prefix })]) {
                 const optionsFor = (length: number) => ({ allowDtd, idAttributes: [idAttribute("x".repeat(length))] });
-                const sign = (length: number) => signXml(xml, { ...enveloped, ...withReference({ localName: "a" }), ...optionsFor(length) });
+                const sign = (length: number) =>
+                    signXml(xml, { ...enveloped, ...withReference({ localName: "a", namespaceUri: null }), ...optionsFor(length) });
                 assert.deepEqual(verify(sign(limit), trusted.key, optionsFor(limit)), ["r/a"]);
                 assert.throws(() => sign(limit + 1), /can't be added to an element: Name too long/);
             }
@@ -31,7 +32,8 @@ describe("limits", () => {
             {
                 secret,
                 objects: [`<z${manyNamespaces(count)}><c Id="c"/></z>`],
-                references: Array.from({ length: 100 }, (_, i) => ({ target: { id: "bc"[i % 2] }, transforms: [CANONICALIZATION.C14N] }))
+                references: Array.from({ length: 100 }, (_, i) => ({ target: { id: "bc"[i % 2] }, transforms: [CANONICALIZATION.C14N] })),
+                idAttributes
             }
         ];
         const withXPath = (count: number): [string, SignOptions] => [
@@ -42,7 +44,8 @@ describe("limits", () => {
                 references: Array(count).fill({
                     target: "document",
                     transforms: [ENVELOPED_SIGNATURE, { algorithm: TRANSFORM.XPATH, xpath }, EXCLUSIVE_C14N]
-                })
+                }),
+                idAttributes
             }
         ];
         const withPrefixes = (count: number): [string, SignOptions] => [
@@ -55,7 +58,8 @@ describe("limits", () => {
                         transforms: [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N],
                         inclusiveNamespaces: Array.from({ length: count }, (_, i) => `p${i}`)
                     }
-                ]
+                ],
+                idAttributes
             }
         ];
         for (const [xml, options] of [inBoth(3500), withXPath(28), withPrefixes(110_000)]) {
@@ -76,7 +80,7 @@ describe("limits", () => {
             [12, { objects: [nested(10)] }],
             [12, { objects: [{ id: "o", xml: nested(10) }], references: [{ target: { id: "o" }, transforms: [CANONICALIZATION.C14N] }] }]
         ] as [number, Partial<SignOptions>][]) {
-            const all: SignOptions = { ...enveloped, ...options, location: { element: { localName: "b" }, position: "append" } };
+            const all: SignOptions = { ...enveloped, ...options, location: { element: { localName: "b", namespaceUri: null }, position: "append" } };
             const both = (depth: number) => {
                 const xml = nested(depth - 1, "<b/>");
                 return [async () => signXml(xml, all), () => signStream(streamOf(xml), all)];

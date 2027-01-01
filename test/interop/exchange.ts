@@ -2,7 +2,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { CANONICALIZATION, DIGEST, NAMESPACES, SIGNATURE, signXml, TRANSFORM } from "../../src/index.ts";
 import type { ReferenceOptions, SignatureUri, SignOptions } from "../../src/index.ts";
-import { privateKey, secret, SOAP, soapOptions, UBL, xadesOptions } from "../support/helpers.ts";
+import { idAttributes, privateKey, secret, SOAP, soapOptions, UBL, xadesOptions } from "../support/helpers.ts";
 
 const { C14N, EXCLUSIVE_C14N } = CANONICALIZATION;
 const { BASE64, ENVELOPED_SIGNATURE, XPATH, XPATH_FILTER } = TRANSFORM;
@@ -36,7 +36,7 @@ export const withDtd = { ...toA([EXCLUSIVE_C14N]), allowDtd: true };
 const toDocument = (transforms: Transforms): Signing["options"] => ({ references: [{ target: "document", transforms }] });
 
 export const sign = ({ options, xml = DOCUMENT, key = "rsa" }: Signing): string =>
-    signXml(xml, { ...options, ...(key === "hmac" ? { secret } : { privateKey: keys[key] }) });
+    signXml(xml, { idAttributes, ...options, ...(key === "hmac" ? { secret } : { privateKey: keys[key] }) });
 
 export function randomFrom(seed: number) {
     // mulberry32
@@ -130,7 +130,10 @@ export function commonSignings(): Map<string, Signing> {
     add("30 references", { references: Array(30).fill(toA([EXCLUSIVE_C14N]).references![0]) });
     add("5 transforms", toA(Array(5).fill(EXCLUSIVE_C14N)));
     for (const position of ["append", "prepend", "before", "after"] as const) {
-        add(position, { ...toDocument([ENVELOPED_SIGNATURE, EXCLUSIVE_C14N]), location: { element: { localName: "c" }, position } });
+        add(position, {
+            ...toDocument([ENVELOPED_SIGNATURE, EXCLUSIVE_C14N]),
+            location: { element: { localName: "c", namespaceUri: "urn:r" }, position }
+        });
     }
     const encoded = `<r><a Id="a">${Buffer.from("<x>š<!-- --></x>").toString("base64")}</a></r>`;
     add("base64", toA([BASE64]), { xml: encoded });

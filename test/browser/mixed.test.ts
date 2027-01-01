@@ -15,7 +15,7 @@ describe("both entries", () => {
     test("the browser entry reuses the parser loaded by Node without fetching a file URL", async context => {
         const fetch = context.mock.method(globalThis, "fetch", () => assert.fail("unexpected fetch"));
         const secret = new Uint8Array([1, 2, 3]);
-        const options = { secret, references: [{ target: "root" as const, transforms: [node.TRANSFORM.ENVELOPED_SIGNATURE] }] };
+        const options = { secret, references: [{ target: "document" as const, transforms: [node.TRANSFORM.ENVELOPED_SIGNATURE] }] };
         const signed = node.signXml("<r/>", options);
         assert.ok((await web.verifyXml(signed, { key: { secret } })).valid);
         assert.ok(node.verifyXml(await web.signXml("<r/>", options), { key: { secret } }).valid);

@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { listSignatures, listSignaturesStream, NAMESPACES, signXml, verifyXmlStream } from "../../src/index.ts";
 import type { XmlStream } from "../../src/index.ts";
-import { enveloped, MB, outcome, privateKey, signerCertificate, signerKey, streamOf, trusted, verify, withoutKeyInfo } from "../support/helpers.ts";
+import {
+    enveloped,
+    MB,
+    outcome,
+    privateKey,
+    signerCertificate,
+    signerKey,
+    streamOf,
+    trusted,
+    verify,
+    withoutKeyInfo,
+    idAttributes
+} from "../support/helpers.ts";
 import { signWithKeyInfo } from "../support/key-info.ts";
 import { inMemoryAndStreamed, many, manyNamespaces, messagesOf, tooComplex, tooMuchMemory } from "../support/limits.ts";
 
@@ -30,7 +42,7 @@ describe("content of a KeyInfo", () => {
 
     test("counts what can't be read in KeyInfo", async () => {
         const signed = signXml("<r/>", enveloped);
-        const documentWith = (count: number) => signed.replace("<X509Data>", `$&${"<X509SKI/>".repeat(count)}`);
+        const documentWith = (count: number) => signed.replace("<X509Data>", `${"<KeyName><a/></KeyName>".repeat(count)}$&`);
         const findKey = () => key;
         assert.deepEqual(verify(documentWith(1000), { findKey }), ["r"]);
         assert.equal(listSignatures(documentWith(1000)).length, 1);
@@ -83,7 +95,7 @@ describe("content of a KeyInfo", () => {
             return key;
         };
         assert.deepEqual(verify(xml, { findKey }), ["r"]);
-        assert.deepEqual(outcome(await verifyXmlStream(streamOf(xml, 1000), { key: { findKey } })), ["r"]);
+        assert.deepEqual(outcome(await verifyXmlStream(streamOf(xml, 1000), { key: { findKey }, idAttributes })), ["r"]);
     });
 
     test("doesn't read a KeyValue with a number that is too large for any key", async () => {
@@ -171,7 +183,8 @@ describe("security tokens", () => {
                 xml:
                     `<w:SecurityTokenReference xmlns:w="${wsse}"><X509Data xmlns="${ds}"><X509Certificate>${signerCertificate.raw.toString("base64")}` +
                     '</X509Certificate></X509Data><w:Reference URI="#t"/></w:SecurityTokenReference>'
-            }
+            },
+            idAttributes
         });
         assert.deepEqual(await inMemoryAndStreamed(signed.replace("</r>", `${tokens}</r>`), key), Array(2).fill(["r/a"]));
     });

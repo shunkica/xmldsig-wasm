@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Base64Decoder } from "../../src/base64.ts";
 import { Canonicalizer } from "../../src/c14n.ts";
-import { CANONICALIZATION, canonicalizeXml, NAMESPACES, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
+import { ANY_NAMESPACE, CANONICALIZATION, canonicalizeXml, NAMESPACES, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
 import type { ReferenceOptions, SignOptions, TransformUri } from "../../src/index.ts";
 import { parse, readSource } from "../../src/parse.ts";
 import { filterElement, hmacKey, resign, signatureWith, verifyHmac, xpathElement } from "../support/by-hand.ts";
@@ -20,7 +20,8 @@ import {
     streamOf,
     trusted,
     verify,
-    withoutKeyInfo
+    withoutKeyInfo,
+    idAttributes
 } from "../support/helpers.ts";
 
 const { BASE64, C14N, C14N_11, C14N_WITH_COMMENTS, EXCLUSIVE_C14N_WITH_COMMENTS, XPATH, XPATH_FILTER } = TRANSFORM;
@@ -104,7 +105,7 @@ describe("canonicalization (6.6.1)", () => {
             for (const xml of [canonical, relative]) {
                 const separate = attempt(() =>
                     chain.reduce<Buffer | string>(
-                        (document, step, i) => canonicalizeXml(document, { ...step, ...(i === 0 ? { element: { id: "e" } } : {}) }),
+                        (document, step, i) => canonicalizeXml(document, { ...step, ...(i === 0 ? { element: { id: "e" }, idAttributes } : {}) }),
                         xml
                     )
                 );
@@ -196,7 +197,7 @@ describe("base64 (6.6.2)", () => {
         const utf16le = (xml: string) => Buffer.from(`\ufeff${xml}`, "utf16le");
         const utf16be = (xml: string) => utf16le(xml).swap16();
         const options: SignOptions = { ...withoutKeyInfo, allowDtd: true, references: [{ target: { id: "a" }, transforms: [BASE64, C14N] }] };
-        const withDtd = { key: { publicKey: signerCertificate }, allowDtd: true };
+        const withDtd = { key: { publicKey: signerCertificate }, allowDtd: true, idAttributes };
         const documentWith = (content: string | Buffer) => `<r><a Id="a">${toBase64(content)}</a></r>`;
         for (const [content, expected] of [
             [long, long],
@@ -286,17 +287,18 @@ describe("enveloped-signature (6.6.4)", () => {
         const transforms = [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N];
         for (const [target, content] of [
             [{ id: "x" }, { objects: [{ id: "x", xml: "<n/>" }] }],
-            [{ localName: "n" }, { objects: ['<n Id="x"/>'] }],
+            [{ localName: "n", namespaceUri: ANY_NAMESPACE }, { objects: ['<n Id="x"/>'] }],
             [{ id: "x" }, { keyInfo: { id: "x", xml: "<KeyName>k</KeyName>" } }]
         ] as [ReferenceOptions["target"], Partial<SignOptions>][]) {
             const optionsWith = (transforms: TransformUri[]): SignOptions => ({
                 privateKey: signerKey,
                 ...content,
-                references: [...enveloped.references, { target, transforms }]
+                references: [...enveloped.references, { target, transforms }],
+                idAttributes
             });
             const message = /inside the signature can't have the enveloped-signature transform/;
             await refusesToSign("<r/>", optionsWith(transforms), message);
-            assert.ok(verifyXml(signXml("<r/>", optionsWith([EXCLUSIVE_C14N])), { key: { publicKey: signerCertificate } }).valid);
+            assert.ok(verifyXml(signXml("<r/>", optionsWith([EXCLUSIVE_C14N])), { key: { publicKey: signerCertificate }, idAttributes }).valid);
         }
         const beside = signTarget('<r><a Id="a"/></r>', { id: "a" }, transforms);
         assert.deepEqual(verify(beside, trusted.key), ["r/a"]);

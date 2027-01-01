@@ -8,8 +8,20 @@ import { signXml, Verifier, verifyXml, verifyXmlStream } from "../../src/index.t
 import type { KnownKey, SignOptions, VerifyOptions } from "../../src/index.ts";
 import { createCertificate, UNKNOWN_KEY } from "../support/certificate.ts";
 import { nodeResultsOf, pool } from "../support/everywhere.ts";
-import { certificateOf, enveloped, pemOf, publicPem, signerCertificate, signerPem, streamOf, trusted, verify } from "../support/helpers.ts";
+import {
+    certificateOf,
+    enveloped,
+    pemOf,
+    publicPem,
+    signerCertificate,
+    signerPem,
+    streamOf,
+    trusted,
+    verify,
+    idAttributes
+} from "../support/helpers.ts";
 import { checkBoth, codeOf, ec, problemOf, rsa, signedWithCertificate, signerOf, trusts, UNTRUSTED } from "../support/issuing.ts";
+import { signedWithKeyInfo, x509Data } from "../support/key-info.ts";
 
 const { publicKey } = signerCertificate;
 
@@ -113,7 +125,7 @@ describe("publicKey", () => {
         await checkBoth([
             ["the key", signed, { publicKey: publicPem }, "valid"],
             ["the key in a certificate", signed, { publicKey: signerPem }, "valid"],
-            ["the key, and another certificate in KeyInfo", signedWithCertificate(others), { publicKey: publicPem }, "valid"],
+            ["the key, and another certificate in KeyInfo", signedWithKeyInfo(x509Data(others)), { publicKey: publicPem }, "valid"],
             ["another key", signed, { publicKey: othersKey }, /^SIGNATURE_MISMATCH: /]
         ]);
     });
@@ -124,7 +136,7 @@ describe("publicKey and trustedKeys as PEM", () => {
         const somebodyElse = others.toString();
         for (const publicKey of [publicPem + somebodyElse, somebodyElse + publicPem]) {
             assert.equal(await codeOf(signed, { publicKey }), "SIGNATURE_MISMATCH");
-            assert.match(problemOf(signed, { key: { publicKey: Buffer.from(publicKey) } }), /^SIGNATURE_MISMATCH/);
+            assert.match(problemOf(signed, { key: { publicKey: Buffer.from(publicKey) }, idAttributes }), /^SIGNATURE_MISMATCH/);
             assert.equal(await codeOf(withKeyValue, { trustedKeys: [publicKey] }), "UNTRUSTED_KEY");
         }
         for (const publicKey of [othersKey + signerPem, signerPem + othersKey]) {
@@ -140,9 +152,9 @@ describe("publicKey and trustedKeys as PEM", () => {
         const unreadable = signerPem.replace(/(?<=-----BEGIN CERTIFICATE-----\n)[^-]*/, "AAAA\n");
         for (const input of [publicPem + unreadable, unreadable + publicPem, unreadable]) {
             for (const key of [{ publicKey: input }, { trustedKeys: [input] }]) {
-                assert.throws(() => new Verifier({ key }));
-                assert.throws(() => new web.Verifier({ key }));
-                await assert.rejects(pool.verifyXml(signed, { key }));
+                assert.throws(() => new Verifier({ key, idAttributes }));
+                assert.throws(() => new web.Verifier({ key, idAttributes }));
+                await assert.rejects(pool.verifyXml(signed, { key, idAttributes }));
             }
         }
     });
@@ -161,8 +173,8 @@ describe("whom the result names", () => {
         ] as [KnownKey, string | undefined][]) {
             const findKey = () => key;
             for (const result of [
-                ...(await nodeResultsOf(signedWithSameKey, { key })),
-                ...(await nodeResultsOf(signedWithSameKey, { key: { findKey } }))
+                ...(await nodeResultsOf(signedWithSameKey, { key, idAttributes })),
+                ...(await nodeResultsOf(signedWithSameKey, { key: { findKey }, idAttributes }))
             ]) {
                 assert.ok(result.valid);
                 assert.deepEqual(Object.keys(result).toSorted(), [
@@ -177,14 +189,14 @@ describe("whom the result names", () => {
                 assert.deepEqual(raw, name ? [[name, sameKey.raw]] : []);
             }
             for (const source of [key, { findKey }]) {
-                const result = await web.verifyXml(signedWithSameKey, { key: source as web.KeySource });
+                const result = await web.verifyXml(signedWithSameKey, { key: source as web.KeySource, idAttributes });
                 assert.ok(result.valid);
                 assert.deepEqual(result.certificate, name === "certificate" ? new Uint8Array(sameKey.raw) : undefined);
                 assert.deepEqual(result.unverifiedCertificate, name === "unverifiedCertificate" ? new Uint8Array(sameKey.raw) : undefined);
                 assert.ok("unverifiedCertificate" in result);
             }
         }
-        for (const result of await nodeResultsOf(signedWithCertificate(expired), { key: { acceptAnyCertificate: true } })) {
+        for (const result of await nodeResultsOf(signedWithCertificate(expired), { key: { acceptAnyCertificate: true }, idAttributes })) {
             assert.deepEqual(Object.keys(result), ["valid", "error"]);
         }
     });
@@ -200,7 +212,7 @@ describe("whom the result names", () => {
                 { trustedCertificates: [signerCertificate] },
                 { trustedCertificates: [signerCertificate], trustedKeys: [signerCertificate] }
             ]) {
-                const result = verifyXml(signWith({ certificates }), { key });
+                const result = verifyXml(signWith({ certificates }), { key, idAttributes });
                 assert.ok(result.valid);
                 assert.equal(result.certificate?.fingerprint256, signerCertificate.fingerprint256);
             }
@@ -214,14 +226,14 @@ describe("whom the result names", () => {
     });
 
     test("finds the trusted certificate of a KeyValue", () => {
-        const result = verifyXml(withKeyValue, { key: { trustedCertificates: [others, expired, signerCertificate] } });
+        const result = verifyXml(withKeyValue, { key: { trustedCertificates: [others, expired, signerCertificate] }, idAttributes });
         assert.ok(result.valid);
         assert.equal(result.certificate, signerCertificate);
     });
 
     test("keeps the trusted certificates in browsers, whatever is done with those in the result", async () => {
         for (const key of [{ publicKey: signerPem }, { trustedCertificates: [signerPem] }]) {
-            const verifier = new web.Verifier({ key });
+            const verifier = new web.Verifier({ key, idAttributes });
             for (let document = 0; document < 2; document++) {
                 const result = await verifier.verifyXml(withKeyValue);
                 assert.ok(result.valid);
@@ -287,8 +299,8 @@ describe("options that go together", () => {
             // the compiler rejects this
             [signed, { trustedCertificates, publicKey: undefined, acceptAnyCertificate: false } as never]
         ] as const) {
-            assert.ok(verifyXml(xml, { key }).valid);
-            assert.ok((await web.verifyXml(xml, { key })).valid);
+            assert.ok(verifyXml(xml, { key, idAttributes }).valid);
+            assert.ok((await web.verifyXml(xml, { key, idAttributes })).valid);
         }
     });
 

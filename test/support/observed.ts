@@ -1,7 +1,7 @@
 // A stream that counts how it is read.
 import { signXmlStream } from "../../src/index.ts";
 import type { SignOptions, XmlStream } from "../../src/index.ts";
-import { privateKey, rootReferences } from "./helpers.ts";
+import { idAttributes, privateKey, rootReferences } from "./helpers.ts";
 
 /** A stream that tells how much of it was read. */
 export function observed(blocks: number, block: Buffer, signature: string) {
@@ -26,7 +26,12 @@ export function observed(blocks: number, block: Buffer, signature: string) {
 export async function observedAndSigned(blocks: number, block: Buffer, references = rootReferences) {
     const unsigned = observed(blocks, block, "");
     let tail = "";
-    const options: SignOptions = { privateKey, references, location: { element: { localName: "s" }, position: "append" } };
+    const options: SignOptions = {
+        privateKey,
+        references,
+        idAttributes,
+        location: { element: { localName: "s", namespaceUri: null }, position: "append" }
+    };
     for await (const chunk of signXmlStream(unsigned.stream, options)) {
         tail = (tail + chunk.toString("latin1")).slice(-10_000);
     }

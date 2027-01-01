@@ -3,7 +3,7 @@ import { DerSequence } from "./der.ts";
 import type { CertificateFields } from "./trust.ts";
 import { derBytes, importedKey } from "./web-crypto.ts";
 import type { VerificationKey } from "./web-crypto.ts";
-import { isCa, readCertificateSignature, readExtensions, readName } from "./x509.ts";
+import { isCa, readCertificateSignature, readExtensions, readName, takeFields } from "./x509.ts";
 import type { CertificateSignature } from "./x509.ts";
 
 /** A PEM string or DER bytes. In a list, PEM can also have several, such as a chain. */
@@ -42,24 +42,17 @@ export interface WebCertificate extends CertificateFields {
 export function certificate(input: CertificateInput): WebCertificate {
     const raw = derBytes(input, "CERTIFICATE");
     const outer = new DerSequence(raw);
-    const fields = new DerSequence(outer.take(0x30));
-    const tbs = new DerSequence(fields.take(0x30));
+    const fields = outer.enter();
+    const tbs = fields.enter();
     fields.take(0x30);
     fields.take(0x03);
     if (outer.tag !== undefined || fields.tag !== undefined) {
         throw new TypeError("Trailing data in X.509 certificate");
     }
-    if (tbs.tag === 0xa0) {
-        tbs.take(0xa0); // version
-    }
-    tbs.take(0x02); // serial number
-    tbs.take(0x30); // signature algorithm
-    const issuer = nameOf(tbs.take(0x30));
-    const validity = new DerSequence(tbs.take(0x30));
+    const { issuer, subject, spki, ...others } = takeFields(tbs);
+    const validity = new DerSequence(others.validity);
     const [validFrom, validTo] = [readTime(validity), readTime(validity)];
-    const subject = nameOf(tbs.take(0x30));
-    const spki = tbs.take(0x30, true);
-    return { raw, spki, key: importedKey(spki), validFrom, validTo, subject, issuer, ca: canIssue(tbs) };
+    return { raw, spki, key: importedKey(spki), validFrom, validTo, subject: nameOf(subject), issuer: nameOf(issuer), ca: canIssue(tbs) };
 }
 
 const signatures = new WeakMap<WebCertificate, Promise<CertificateSignature>>();

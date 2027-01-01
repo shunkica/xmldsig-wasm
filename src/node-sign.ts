@@ -4,13 +4,13 @@ import type { CertificateInput } from "./certificates.ts";
 import { XmlSignatureError } from "./errors.ts";
 import { checkSigningKey, signExternally } from "./external-key.ts";
 import type { ExternalKey as GenericExternalKey } from "./external-key.ts";
-import { toPrivateKey, toPublicKey, toSecretKey } from "./keys.ts";
+import { belongsTo, toPrivateKey, toPublicKey, toSecretKey } from "./keys.ts";
 import type { PrivateKeyInput, PublicKeyInput, SecretInput } from "./keys.ts";
 import { asBuffer } from "./node-bytes.ts";
 import { checkSigningAlgorithm, coordinateSize, createSignature, defaultSignatureAlgorithm, isSignatureValid, nodeHash } from "./node-crypto.ts";
-import { SignatureBuilder } from "./sign.ts";
+import { certificatesOfKey, SignatureBuilder } from "./sign.ts";
 import type { PreparedSignature, SignatureOptions, SigningOptions } from "./sign.ts";
-import { signatureOptions, signerOptions, snapshotDocument, splitSignOptions, throwWhenRead, useOption } from "./snapshot.ts";
+import { signatureOptions, signerOptions, snapshotDocument, splitSignOptions, throwWhenRead, useEach, useOption } from "./snapshot.ts";
 import { StreamSource } from "./stream.ts";
 import type { XmlStream } from "./stream.ts";
 
@@ -73,7 +73,8 @@ export class Signer {
         checkSigningKey(options);
         this.key = readSigningKey(options);
         this.external = "sign" in options ? { sign: options.sign, dsaEncoding: options.dsaEncoding } : undefined;
-        const { certificates = [], keyValue } = options.keyInfo ?? {};
+        const { keyValue, x509Data } = options.keyInfo ?? {};
+        const certificates = useEach("keyInfo.certificates", options.keyInfo?.certificates, toCertificates);
         if (keyValue && this.key.type === "secret") {
             throw new XmlSignatureError("A secret can't be put into a KeyValue");
         }
@@ -83,13 +84,18 @@ export class Signer {
         this.builder = new SignatureBuilder(
             options,
             options.signatureAlgorithm ?? defaultSignatureAlgorithm(this.key),
-            certificates
-                .flatMap((input, i) => useOption(`keyInfo.certificates[${i}]`, input, toCertificates))
-                .map(({ raw }) => raw.toString("base64")),
+            certificates.map(({ raw }) => raw),
             keyValue ? toPublicKey(this.key).export({ format: "jwk" }) : undefined
         );
         // now, so that a key that can't sign is an error before a document is read, or the function of an external key is called
         checkSigningAlgorithm(this.builder.signatureAlgorithm, this.key);
+        if (certificates.length > 0 && this.key.type !== "secret") {
+            const publicKey = toPublicKey(this.key);
+            const { candidates, problem } = certificatesOfKey(certificates, x509Data);
+            if (!candidates.some(certificate => belongsTo(publicKey, certificate, this.builder.signatureAlgorithm))) {
+                throw new XmlSignatureError(problem);
+            }
+        }
     }
 
     /** See the function `signXml`. */

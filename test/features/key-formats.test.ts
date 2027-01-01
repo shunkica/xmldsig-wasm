@@ -16,7 +16,8 @@ import {
     signerKey,
     signerPem,
     trusted,
-    verify
+    verify,
+    idAttributes
 } from "../support/helpers.ts";
 
 describe("PEM and DER", () => {
@@ -45,13 +46,13 @@ describe("PEM and DER", () => {
         }
         assert.equal(verify(signed, { trustedCertificates: [`${otherPem}${otherPem}`] }), "The signing certificate is not trusted");
         assert.throws(() => verify(signed, { trustedCertificates: [`${otherPem}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----`] }));
-        assert.ok((await web.verifyXml(signed, { key: { trustedCertificates: [otherPem + signerPem] } })).valid);
+        assert.ok((await web.verifyXml(signed, { key: { trustedCertificates: [otherPem + signerPem] }, idAttributes })).valid);
 
         // trustedKeys takes the key of each of them
         for (const bundle of [otherPem + signerPem, `${signerPem}\n# another one\n${otherPem}`]) {
             assert.deepEqual(verify(signed, { trustedKeys: [bundle] }), ["r"]);
             assert.deepEqual(verify(signed, { trustedKeys: [Buffer.from(bundle)] }), ["r"]);
-            assert.ok((await web.verifyXml(signed, { key: { trustedKeys: [bundle] } })).valid);
+            assert.ok((await web.verifyXml(signed, { key: { trustedKeys: [bundle] }, idAttributes })).valid);
         }
         assert.equal(verify(signed, { trustedKeys: [otherPem + otherPem] }), "The signing certificate is not trusted");
 
@@ -59,13 +60,16 @@ describe("PEM and DER", () => {
         const incomplete = otherPem + caPem.replace(/-----END.*/s, "");
         assert.throws(() => verify(signed, { trustedCertificates: [incomplete] }), /^TypeError: key\.trustedCertificates\[0\] can't be used/);
         assert.throws(() => verify(signed, { trustedKeys: [incomplete] }), /^TypeError: key\.trustedKeys\[0\] can't be used/);
-        await assert.rejects(web.verifyXml(signed, { key: { trustedCertificates: [incomplete] } }), /key\.trustedCertificates\[0\] can't be used/);
+        await assert.rejects(
+            web.verifyXml(signed, { key: { trustedCertificates: [incomplete] }, idAttributes }),
+            /key\.trustedCertificates\[0\] can't be used/
+        );
         await assert.rejects(web.verifyXml(signed, { key: { trustedKeys: [incomplete] } }), /key\.trustedKeys\[0\] can't be used/);
 
         const chain = signerPem + caPem;
         const expected = [signerCertificate, caCertificate].map(({ raw }) => new Uint8Array(raw));
         const inNode = signXml("<r/>", { ...enveloped, keyInfo: { certificates: [chain] } });
-        const inBrowser = await web.signXml("<r/>", { privateKey: signerKey, references, keyInfo: { certificates: [chain] } });
+        const inBrowser = await web.signXml("<r/>", { privateKey: signerKey, references, keyInfo: { certificates: [chain] }, idAttributes });
         for (const xml of [inNode, inBrowser]) {
             assert.deepEqual(listSignatures(xml)[0].keyInfo.certificates, expected);
             assert.deepEqual(verify(xml, trusted.key), ["r"]);
@@ -101,7 +105,7 @@ describe("kinds of keys", () => {
     });
 
     test("only takes a secret as the secret, and no secret as the publicKey", () => {
-        const signed = signXml("<r/>", { secret, references });
+        const signed = signXml("<r/>", { secret, references, idAttributes });
         for (const [key, message] of [
             [{ secret: signerCertificate.publicKey }, /^key\.secret can't be used: The secret must be /],
             [{ publicKey: createSecretKey(secret) }, /^key\.publicKey can't be used: A secret is not a public key$/]

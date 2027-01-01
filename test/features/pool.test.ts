@@ -20,7 +20,8 @@ import {
     signerCertificate,
     signerKey,
     streamOf,
-    withoutKeyInfo
+    withoutKeyInfo,
+    idAttributes
 } from "../support/helpers.ts";
 import { observed } from "../support/observed.ts";
 
@@ -74,8 +75,8 @@ describe("the same as without a pool", () => {
             ];
             for (const [signingKey, verifyingKey] of keys) {
                 const keyInfo = "secret" in signingKey ? undefined : { keyValue: true };
-                const signed = await pool.signXml(documentOf(1), { ...signingKey, references: rootReferences, keyInfo });
-                assert.ok((await pool.verifyXml(signed, { key: verifyingKey })).valid);
+                const signed = await pool.signXml(documentOf(1), { ...signingKey, references: rootReferences, keyInfo, idAttributes });
+                assert.ok((await pool.verifyXml(signed, { key: verifyingKey, idAttributes })).valid);
             }
         });
     });
@@ -175,22 +176,23 @@ describe("what is sent to a worker", () => {
         await withPool(async pool => {
             const secret = Buffer.from("not much of a secret");
             const target = { id: "1" };
-            const signing: SignOptions = { secret, id: "early", references: [{ target, transforms: [ENVELOPED_SIGNATURE] }] };
+            const signing: SignOptions = { secret, id: "early", references: [{ target, transforms: [ENVELOPED_SIGNATURE] }], idAttributes };
             const expected = signXml(documentOf(1), signing);
             const bytes = Buffer.from(documentOf(1));
             const byOther = signXml(documentOf(2), {
                 privateKey: fixture("other.key.pem"),
                 references: rootReferences,
-                keyInfo: { certificates: [fixture("other.crt.pem")] }
+                keyInfo: { certificates: [fixture("other.crt.pem")] },
+                idAttributes
             });
-            const verifying: VerifyOptions = { key: { trustedCertificates: [signerCertificate] }, signature: { index: 0 } };
+            const verifying: VerifyOptions = { key: { trustedCertificates: [signerCertificate] }, signature: { index: 0 }, idAttributes };
 
             const busy = pool.signXml(documentOf(3), withoutKeyInfo);
             const signed = [pool.signXml(documentOf(1), signing), pool.signXml(bytes, signing)];
             const streamed = pool.signXmlStream(streamOf(documentOf(1)), signing);
             const verified = [pool.verifyXml(byOther, verifying), pool.verifyXmlStream(streamOf(byOther), verifying)];
             const document = Buffer.from(expected);
-            const read = pool.verifyXml(document, { key: { secret } });
+            const read = pool.verifyXml(document, { key: { secret }, idAttributes });
 
             verifying.key = { trustedCertificates: [fixture("other.crt.pem")] };
             verifying.signature = { index: 1 };
@@ -216,16 +218,16 @@ describe("what is sent to a worker", () => {
             const secret = new Uint8Array(size).subarray(100, 132).fill(1);
             const before = process.memoryUsage().arrayBuffers;
             const options = [{ secret: shared }, ...Array.from({ length: 20 }, () => ({ secret }))];
-            const signed = options.map(key => pool.signXml("<r/>", { ...key, references: rootReferences }));
+            const signed = options.map(key => pool.signXml("<r/>", { ...key, references: rootReferences, idAttributes }));
             const kept = process.memoryUsage().arrayBuffers - before;
             assert.ok(kept < size, `keeps ${kept} bytes`);
             shared.fill(0);
             secret.fill(0);
             for (const xml of await Promise.all(signed)) {
-                assert.ok(verifyXml(xml, { key: { secret: new Uint8Array(32).fill(1) } }).valid);
+                assert.ok(verifyXml(xml, { key: { secret: new Uint8Array(32).fill(1) }, idAttributes }).valid);
             }
             shared.fill(1);
-            const verified = pool.verifyXml(await signed[0], { key: { secret: shared } });
+            const verified = pool.verifyXml(await signed[0], { key: { secret: shared }, idAttributes });
             shared.fill(0);
             assert.ok((await verified).valid);
         });
@@ -240,7 +242,7 @@ describe("what is sent to a worker", () => {
             const signed = pool.signXml(documentOf(1), { ...withoutKeyInfo, keyInfo: { certificates: [certificate] } });
             const expected = signXml(documentOf(1), { ...withoutKeyInfo, keyInfo: { certificates: [signerCertificate] } });
             const verified = [{ trustedCertificates: [certificate] }, { trustedKeys: [certificate] }, { publicKey: certificate }].map(key =>
-                pool.verifyXml(expected, { key })
+                pool.verifyXml(expected, { key, idAttributes })
             );
             const kept = process.memoryUsage().arrayBuffers - before;
             assert.ok(kept < size, `keeps ${kept} bytes`);
@@ -402,7 +404,7 @@ describe("the workers of a pool", () => {
                 await sleep(20);
                 yield signed.subarray(300_000);
             };
-            assert.ok((await pool.verifyXmlStream(failing, { key })).valid);
+            assert.ok((await pool.verifyXmlStream(failing, { key, idAttributes })).valid);
             assert.ok(hasFailed);
         });
     });

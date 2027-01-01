@@ -3,7 +3,8 @@ import { hasCertificate } from "./bytes.ts";
 import { readPem, toCertificates } from "./certificates.ts";
 import type { CertificateInput } from "./certificates.ts";
 import type { KeyOptions, KeyOptionsOrLookup } from "./key-info.ts";
-import { isSignatureValid, keyProblem } from "./node-crypto.ts";
+import { rsaKeyIn } from "./key-value.ts";
+import { isSignatureValid, keyProblem, nodeHash } from "./node-crypto.ts";
 import { readPublicKey } from "./node-key-value.ts";
 import type { KeyReaders, KeyTools } from "./trust.ts";
 
@@ -43,7 +44,8 @@ export const keyTools: KeyTools<KeyObject, X509Certificate> = {
     /* node:coverage ignore next 2 */
     rsaBits: ({ asymmetricKeyType, asymmetricKeyDetails }) =>
         asymmetricKeyType?.startsWith("rsa") ? (asymmetricKeyDetails?.modulusLength ?? 0) : undefined,
-    isSignedBy: (certificate, key) => certificate.verify(key)
+    isSignedBy: (certificate, key) => certificate.verify(key),
+    hash: (name, { raw }) => nodeHash(name).update(raw).digest()
 };
 
 /**
@@ -84,6 +86,26 @@ export function toPublicKey(input: PublicKeyInput): KeyObject {
 function toPublicKeys(input: PublicKeyInput): KeyObject[] {
     const pem = input instanceof KeyObject || input instanceof X509Certificate ? undefined : readPem(input);
     return pem !== undefined && hasCertificate(pem) ? toCertificates(pem).map(({ publicKey }) => publicKey) : [toPublicKey(input)];
+}
+
+/** Whether the key of a certificate verifies what the private key that belongs to this one signs with an algorithm, which it can be used for. */
+export function belongsTo(key: KeyObject, certificate: X509Certificate, algorithm: string): boolean {
+    let own: KeyObject;
+    try {
+        own = certificate.publicKey;
+    } catch {
+        // OpenSSL has read the other one
+        return false;
+    }
+    if (keyProblem(algorithm, own) !== undefined) {
+        return false;
+    }
+    if (own.asymmetricKeyType === key.asymmetricKeyType) {
+        return own.equals(key);
+    }
+    // only one of them is restricted to RSASSA-PSS
+    const [numbers, others] = [own, key].map(rsa => rsaKeyIn(new Uint8Array(rsa.export({ format: "der", type: "spki" }))));
+    return numbers.n === others.n && numbers.e === others.e;
 }
 
 export function toPrivateKey(input: PrivateKeyInput): KeyObject {

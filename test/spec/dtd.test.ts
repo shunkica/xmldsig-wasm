@@ -81,7 +81,10 @@ describe("document type declaration (section 2.8)", () => {
 
     test("finds the end of a DTD, whatever its comments and processing instructions say", async () => {
         // libxml2 looks for the end before it reads the DTD, but only if it doesn't have the rest of the document yet
-        const options: SignOptions = { ...signOptions, references: [{ target: { localName: "a" }, transforms: [EXCLUSIVE_C14N] }] };
+        const options: SignOptions = {
+            ...signOptions,
+            references: [{ target: { localName: "a", namespaceUri: null }, transforms: [EXCLUSIVE_C14N] }]
+        };
         for (const size of [30_000, 70_000]) {
             for (const text of [
                 "<?p see [1]> ?>",
@@ -148,8 +151,8 @@ describe("entities (section 4)", () => {
         const xml = `${dtd}<r Id="r">&e;<c/></r>`;
         const optionsFor = (position: "append" | "prepend" | "before" | "after", localName: string, target: string): SignOptions => ({
             ...signOptions,
-            references: [{ target: { localName: target }, transforms: [EXCLUSIVE_C14N] }],
-            location: { element: { localName }, position }
+            references: [{ target: { localName: target, namespaceUri: null }, transforms: [EXCLUSIVE_C14N] }],
+            location: { element: { localName, namespaceUri: null }, position }
         });
         // without the new ID, and what depends on it
         const comparable = (text: string) => text.replaceAll(/_[0-9a-f-]{36}/g, "_").replaceAll(/<(DigestValue|SignatureValue)>[^<]*/g, "<$1>");

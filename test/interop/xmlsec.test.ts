@@ -8,9 +8,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { DIGEST, SIGNATURE, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
+import { DIGEST, listSignatures, SIGNATURE, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
 import type { XmlSignatureError } from "../../src/index.ts";
-import { elementNames, EXCLUSIVE_C14N, pemOf, secret, streamOf } from "../support/helpers.ts";
+import {
+    caCertificate,
+    elementNames,
+    EXCLUSIVE_C14N,
+    pemOf,
+    secret,
+    signerCertificate,
+    signerKey,
+    streamOf,
+    idAttributes
+} from "../support/helpers.ts";
+import { otherCertificate } from "../support/key-info.ts";
 import { canonicalizations, commonSignings, keyNames, keys, randomSignings, sign, toA, withDtd } from "./exchange.ts";
 import type { KeyName, Signing } from "./exchange.ts";
 
@@ -108,9 +119,47 @@ describe("xmlsec1", () => {
         isRejected("the KeyValue of an EC key", withKeyValue, /key is not found/, { withKey: false });
     });
 
+    test("finds a certificate by what the other one says about it", options, async () => {
+        const key = { trustedCertificates: [otherCertificate.toString(), signerCertificate.toString()] };
+        const directory = mkdtempSync(join(tmpdir(), "xmldsig-wasm-"));
+        const run = (...args: string[]) => spawnSync("xmlsec1", args, { cwd: directory, encoding: "utf8" });
+        try {
+            writeFileSync(join(directory, "key"), signerKey);
+            writeFileSync(join(directory, "signer"), signerCertificate.toString());
+            writeFileSync(join(directory, "ca"), caCertificate.toString());
+            writeFileSync(join(directory, "other"), otherCertificate.toString());
+            for (const [item, name] of [
+                ["issuerSerial", "X509IssuerSerial"],
+                ["subjectKeyId", "X509SKI"],
+                ["subjectName", "X509SubjectName"]
+            ] as const) {
+                const keyInfo = { certificates: [signerCertificate], x509Data: [item] };
+                const signed = signXml("<r/>", { privateKey: signerKey, keyInfo });
+                writeFileSync(join(directory, "signed"), signed);
+                const verify = (certificate: string) => run("--verify", "--trusted-pem", "ca", "--untrusted-pem", certificate, "signed").status;
+                assert.deepEqual([verify("signer"), verify("other")], [0, 1], name);
+
+                const template = signed
+                    .replace(/<X509Data>.*<\/X509Data>/, `<X509Data><${name}/></X509Data>`)
+                    .replace(/(SignatureValue>)[^<]+/, "$1");
+                writeFileSync(join(directory, "template"), template);
+                const { status, stdout } = run("--sign", "--privkey-pem", "key,signer", "template");
+                assert.equal(status, 0, name);
+                const written = (xml: string) => listSignatures(xml)[0].keyInfo;
+                assert.deepEqual(written(stdout), written(signed), name);
+                // a name can be written in too many ways to look for it
+                const expected = item !== "subjectName";
+                assert.equal(verifyXml(stdout, { key }).valid, expected, name);
+                assert.equal((await web.verifyXml(stdout, { key })).valid, expected, name);
+            }
+        } finally {
+            rmSync(directory, { recursive: true });
+        }
+    });
+
     test("accepts what xmlsec1 signs, in Node.js, with streams and with the browser entry", options, async () => {
         const verifyAll = async (name: string, xml: string, key: KeyName, expected: boolean | string = true) => {
-            const accepts = { allowSha1: true, allowXPath: true, allowDtd: true };
+            const accepts = { allowSha1: true, allowXPath: true, allowDtd: true, idAttributes };
             const publicKey = key === "hmac" ? undefined : createPublicKey(keys[key]);
             const nodeKey = publicKey ? { publicKey } : { secret };
             const webKey = publicKey ? { publicKey: pemOf(publicKey) } : { secret };

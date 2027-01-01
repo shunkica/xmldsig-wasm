@@ -5,7 +5,7 @@ import { queryObjects } from "node:v8";
 import * as web from "../../src/browser.ts";
 import { signXml, verifyXml, verifyXmlAsync, verifyXmlStream } from "../../src/index.ts";
 import { SignatureFinder } from "../../src/signature.ts";
-import { publicPem, signerCertificate, streamOf, withoutKeyInfo } from "../support/helpers.ts";
+import { publicPem, signerCertificate, streamOf, withoutKeyInfo, idAttributes } from "../support/helpers.ts";
 
 const key = { publicKey: signerCertificate };
 
@@ -13,10 +13,10 @@ describe("results", () => {
     test("doesn't keep what was read of the signature in a result", async () => {
         const xml = signXml("<r/>", withoutKeyInfo);
         for (const [name, verify] of Object.entries({
-            "verifyXml": () => verifyXml(xml, { key }),
-            "verifyXmlAsync": () => verifyXmlAsync(xml, { key }),
-            "verifyXmlStream": () => verifyXmlStream(streamOf(xml), { key }),
-            "verifyXml in browsers": () => web.verifyXml(xml, { key: { publicKey: publicPem } })
+            "verifyXml": () => verifyXml(xml, { key, idAttributes }),
+            "verifyXmlAsync": () => verifyXmlAsync(xml, { key, idAttributes }),
+            "verifyXmlStream": () => verifyXmlStream(streamOf(xml), { key, idAttributes }),
+            "verifyXml in browsers": () => web.verifyXml(xml, { key: { publicKey: publicPem }, idAttributes })
         })) {
             const results = [await verify(), await verify()];
             assert.ok(results.every(({ valid }) => valid));

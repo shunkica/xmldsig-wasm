@@ -64,18 +64,22 @@ describe("URI attribute (4.4.3.1)", () => {
         }
     });
 
-    test("only accepts a Reference without a URI if that is allowed, and only one", () => {
+    test("only accepts a Reference without a URI if the application says what it is to, and only one", () => {
+        const references = [{ uri: null, target: "root" }] as const;
         const { signed, publicKey } = variant("missing-uri");
-        assert.equal(verify(signed, { publicKey }), "A Reference without a URI is not accepted, unless allowMissingUri is set");
+        assert.equal(
+            verify(signed, { publicKey }),
+            "A Reference without a URI is not accepted, unless the option references says what it stands for"
+        );
         const twice = signed.replace(/<ds:Reference>.*<\/ds:Reference>/, "$&$&");
-        assert.equal(verify(twice, { publicKey }, { allowMissingUri: true }), "SignedInfo has more than one Reference without a URI");
-        assert.deepEqual(verify(replace(signed, "<?before pi?>", "<?other?>"), { publicKey }, { allowMissingUri: true }), ["root"]);
+        assert.equal(verify(twice, { publicKey }, { references }), "SignedInfo has more than one Reference without a URI");
+        assert.deepEqual(verify(replace(signed, "<?before pi?>", "<?other?>"), { publicKey }, { references }), ["root"]);
         for (const changed of [
             replace(signed, "World", "world"),
             replace(signed, "<root>", '<root a="">'),
             `${replace(signed, "<root>", "<x><root>")}</x>`
         ]) {
-            assert.match(verify(changed, { publicKey }, { allowMissingUri: true }) as string, /was changed after it was signed/);
+            assert.match(verify(changed, { publicKey }, { references }) as string, /was changed after it was signed/);
         }
     });
 });
@@ -102,7 +106,7 @@ describe("the whole document (4.4.3.3)", () => {
 });
 
 describe("IDs (4.4.3.3)", () => {
-    test("finds an ID in xml:id, ID and Id, as it is written", () => {
+    test("finds an ID in each of the attributes that hold them, as it is written", () => {
         for (const [element, uri] of [
             ['<a xml:id="a"></a>', "#a"],
             ['<a ID="b" Id="a"></a>', "#a"],

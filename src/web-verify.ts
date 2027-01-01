@@ -49,8 +49,8 @@ export type VerifyResult =
           /** What the signature covers. The rest of the document isn't protected by it. */
           references: VerifiedReference<SignedContent>[];
           /**
-           * In DER: the signing certificate from KeyInfo, the trusted certificate with the key of a KeyValue, or the one that was given as the
-           * `publicKey`. Undefined if there is none that the option `key` trusts, but only its key.
+           * In DER: the signing certificate from KeyInfo, the trusted certificate that KeyInfo identifies or has the key of, or the one that
+           * was given as the `publicKey`. Undefined if there is none that the option `key` trusts, but only its key.
            */
           certificate: Uint8Array | undefined;
           /** The one from KeyInfo with `acceptAnyCertificate`, otherwise undefined. **Anyone can make one with any name.** */
@@ -134,7 +134,8 @@ const keyTools: KeyTools<VerificationKey, WebCertificate> = {
         return usable !== undefined && isSamePublicKey((await key.load())!, usable);
     },
     rsaBits: async key => ((await key.load())?.algorithm as Partial<RsaKeyAlgorithm> | undefined)?.modulusLength,
-    isSignedBy: async (certificate, key) => isIssuedBy(await signatureOf(certificate), key)
+    isSignedBy: async (certificate, key) => isIssuedBy(await signatureOf(certificate), key),
+    hash: async (name, { raw }) => new Uint8Array(await crypto.subtle.digest(name, raw))
 };
 
 type Prepared = DocumentVerification<WebHash>;

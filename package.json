@@ -1,6 +1,6 @@
 {
     "name": "xmldsig-wasm",
-    "version": "0.1.0-rc.1",
+    "version": "0.1.0-rc.2",
     "description": "XML digital signatures for Node.js and browsers, with streaming canonicalization in WebAssembly",
     "keywords": [
         "xml",

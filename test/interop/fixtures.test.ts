@@ -2,34 +2,42 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { verifyXml, verifyXmlStream } from "../../src/index.ts";
+import { NAMESPACES, verifyXml, verifyXmlStream } from "../../src/index.ts";
 import { signedContent, variants } from "../support/documents.ts";
 import { outcomes } from "../support/everywhere.ts";
-import { caCertificate, fixture, outcome, pemOf, replace, signerPem, streamOf } from "../support/helpers.ts";
+import { caCertificate, fixture, outcome, pemOf, replace, signerPem, streamOf, wsuId } from "../support/helpers.ts";
 
 const trusted = { trustedCertificates: [caCertificate.toString()] };
 
 describe("signatures by others", () => {
     test("verifies WS-Security, XAdES and enveloped signatures", async () => {
-        for (const [name, expected, key = trusted] of [
-            ["soap", ["Envelope/Body", "Envelope/Header/Security/Timestamp"]],
-            ["service-metadata", ["(document)"]],
-            ["enveloped", ["RacunZahtjev"]],
-            ["xades", ["EvidentirajERacunZahtjev", "EvidentirajERacunZahtjev/Signature/Object/QualifyingProperties/SignedProperties"]],
-            ["xades-empty-x509data", "KeyInfo has no certificate or KeyValue"],
+        const efisId = { localName: "id", namespaceUri: "http://www.porezna-uprava.gov.hr/fin/2024/types/eFiskalizacija" };
+        const xmlId = { localName: "id", namespaceUri: NAMESPACES.xml };
+        for (const [name, idAttributes, expected, key = trusted] of [
+            ["soap", [wsuId], ["Envelope/Body", "Envelope/Header/Security/Timestamp"]],
+            ["service-metadata", [], ["(document)"]],
+            ["enveloped", ["Id"], ["RacunZahtjev"]],
+            [
+                "xades",
+                [efisId, "Id"],
+                ["EvidentirajERacunZahtjev", "EvidentirajERacunZahtjev/Signature/Object/QualifyingProperties/SignedProperties"]
+            ],
+            ["xades-empty-x509data", [xmlId, "Id"], "KeyInfo has no certificate or KeyValue"],
             [
                 "xades-empty-x509data",
+                [xmlId, "Id"],
                 ["Invoice", "Invoice/UBLExtensions/SignatureInformation/Signature/Object/QualifyingProperties/SignedProperties"],
                 { publicKey: signerPem }
             ]
         ] as const) {
-            assert.deepEqual(await outcomes(fixture(`interop-${name}.xml`), key), Array(3).fill(expected), name);
+            assert.deepEqual(await outcomes(fixture(`interop-${name}.xml`), key, { idAttributes }), Array(3).fill(expected), name);
         }
     });
 
     test("verifies less common forms, such as an ECDSAKeyValue, parameters of RSA-PSS or no URI in the Reference", async () => {
         for (const { name, signed, publicKey } of variants) {
-            const options = { key: { trustedKeys: [pemOf(publicKey)] }, allowMissingUri: true };
+            const references = name === "empty-uri" ? [] : [{ uri: null, target: "root" } as const];
+            const options = { key: { trustedKeys: [pemOf(publicKey)] }, references, idAttributes: ["Id"] };
             const expected = name === "empty-uri" ? ["(document)"] : ["root"];
             if (name.startsWith("xades")) {
                 expected.push("root/Signature/Object/QualifyingProperties/SignedProperties");

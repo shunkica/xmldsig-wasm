@@ -16,7 +16,8 @@ import {
     rootReferences,
     signerCertificate,
     signStream,
-    withoutKeyInfo
+    withoutKeyInfo,
+    idAttributes
 } from "../support/helpers.ts";
 import { many, manyNamespaces, referencesTo } from "../support/limits.ts";
 import { observed, observedAndSigned } from "../support/observed.ts";
@@ -46,13 +47,13 @@ describe("streams", () => {
             peak = 0;
             let signature = "";
             let size = 0;
-            const options: SignOptions = { ...withoutKeyInfo, location: { element: { localName: "s" }, position: "append" } };
+            const options: SignOptions = { ...withoutKeyInfo, location: { element: { localName: "s", namespaceUri: null }, position: "append" } };
             for await (const chunk of signXmlStream(documentOf(blocks), options)) {
                 signature ||= /<Signature .*<\/Signature>/.exec(chunk.toString("latin1"))?.[0] ?? "";
                 size += chunk.length;
             }
             assert.ok(size > blocks * block.length);
-            assert.ok((await verifyXmlStream(documentOf(blocks, signature), { key })).valid);
+            assert.ok((await verifyXmlStream(documentOf(blocks, signature), { key, idAttributes })).valid);
             return peak;
         };
         await measure(200);
@@ -88,7 +89,7 @@ describe("streams", () => {
         for (const references of [rootReferences, chained]) {
             await compare(`${references[0].transforms!.length} transforms`, async blocks => {
                 const { stream } = await observedAndSigned(blocks, block, references);
-                return referencesOf(await verifyXmlStream(stream, { key }))[0].getSignedContent();
+                return referencesOf(await verifyXmlStream(stream, { key, idAttributes }))[0].getSignedContent();
             });
         }
         await compare("canonicalizeXmlStream", async blocks =>
@@ -112,7 +113,8 @@ describe("streams", () => {
         const options: SignOptions = {
             privateKey,
             references: referencesTo(count, [EXCLUSIVE_C14N]),
-            location: { element: { localName: "s" }, position: "append" }
+            location: { element: { localName: "s", namespaceUri: null }, position: "append" },
+            idAttributes
         };
         const measure = async (length: number) => {
             let tail = "";
@@ -121,7 +123,7 @@ describe("streams", () => {
             }
             const signature = /<Signature .*<\/Signature>/.exec(tail)![0];
             const signing = used;
-            assert.ok((await verifyXmlStream(documentOf(length, signature), { key })).valid);
+            assert.ok((await verifyXmlStream(documentOf(length, signature), { key, idAttributes })).valid);
             return [signing, used];
         };
         await measure(1000);
@@ -151,7 +153,8 @@ describe("streams", () => {
             await signStream(xml, {
                 privateKey,
                 references: referencesTo(count, [C14N]),
-                location: { element: "root", position: "append" }
+                location: { element: "root", position: "append" },
+                idAttributes
             });
             return grown;
         };
@@ -225,7 +228,8 @@ describe("results and errors", () => {
     const signed = signXml('<r><a Id="a">1</a><b/></r>', {
         privateKey,
         references: [{ target: { id: "a" }, transforms: [EXCLUSIVE_C14N] }],
-        location: { element: { localName: "b" }, position: "append" }
+        location: { element: { localName: "b", namespaceUri: null }, position: "append" },
+        idAttributes
     });
     const [beforeSignature, signature] = signed.split(/(?=<Signature )/);
 
@@ -268,10 +272,19 @@ describe("results and errors", () => {
             ],
             ["the signature", large(signed.replace("<Signature ", '$&xml:a="_" '), 9), '<a Id="a">1</a>']
         ] as const) {
-            const { result, kept } = await measure(() => verifyXmlStream(document, { key, allowDtd: true }));
+            const { result, kept } = await measure(() => verifyXmlStream(document, { key, allowDtd: true, idAttributes }));
             assert.ok(kept < MB, `${kept} bytes of ${name}`);
             assert.equal(await readAll(referencesOf(result)[0].getSignedContent()), content);
         }
+    });
+
+    test("doesn't keep the element that the path of a reference starts with, in a result", async () => {
+        const target = { path: [{ id: "b" }, { localName: "a", namespaceUri: null }] } as const;
+        const byPath = signXml('<r><b Id="b" xml:a="_"><a>1</a></b></r>', { privateKey, idAttributes, references: [{ uri: null, target }] });
+        const document = large(byPath, 9);
+        const { result, kept } = await measure(() => verifyXmlStream(document, { key, idAttributes, references: [{ uri: null, target }] }));
+        assert.ok(kept < MB, `${kept} bytes`);
+        assert.equal(await readAll(referencesOf(result)[0].getSignedContent()), "<a>1</a>");
     });
 
     test("doesn't keep what was read in an error", async () => {
@@ -288,9 +301,13 @@ describe("results and errors", () => {
             signed.replace(/<Reference .*<\/Signature>/s, "</SignedInfo><KeyInfo><KeyName>_</KeyName></KeyInfo></Signature>"),
             20
         );
-        const withoutLocation: SignOptions = { ...withoutKeyInfo, location: { element: { localName: "b" }, position: "append" }, allowDtd: true };
+        const withoutLocation: SignOptions = {
+            ...withoutKeyInfo,
+            location: { element: { localName: "b", namespaceUri: null }, position: "append" },
+            allowDtd: true
+        };
         for (const [name, run, message] of [
-            ["verifying", () => verifyXmlStream(malformed, { key }), /XmlParseError/],
+            ["verifying", () => verifyXmlStream(malformed, { key, idAttributes }), /XmlParseError/],
             ["listing", () => failing(() => listSignaturesStream(malformed)), /XmlParseError/],
             ["listing a malformed signature", async () => (await listSignaturesStream(withoutReference))[0], /SignedInfo has no Reference/],
             ["signing", () => failing(() => signStream(large(`${"<!--_-->".repeat(3)}<r/>`, 5), withoutLocation)), /doesn't contain the location/]

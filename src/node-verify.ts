@@ -34,8 +34,8 @@ export type VerifyResult<Content = Buffer> =
           /** What the signature covers. The rest of the document isn't protected by it. */
           references: VerifiedReference<Content>[];
           /**
-           * The signing certificate from KeyInfo, the trusted certificate with the key of a KeyValue, or the one that was given as the
-           * `publicKey`. Undefined if there is none that the option `key` trusts, but only its key.
+           * The signing certificate from KeyInfo, the trusted certificate that KeyInfo identifies or has the key of, or the one that was
+           * given as the `publicKey`. Undefined if there is none that the option `key` trusts, but only its key.
            */
           certificate: X509Certificate | undefined;
           /** The one from KeyInfo with `acceptAnyCertificate`, otherwise undefined. **Anyone can make one with any name.** */

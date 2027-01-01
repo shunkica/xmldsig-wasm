@@ -1,7 +1,7 @@
 import "./node-parser.ts";
 export { Signer, signXml, signXmlAsync, signXmlStream } from "./node-sign.ts";
 export type { SignatureRequest } from "./external-key.ts";
-export type { ObjectOptions, ReferenceOptions, SignatureOptions, XPathTransform } from "./sign.ts";
+export type { ObjectOptions, ReferenceOptions, SignatureOptions, X509DataItem, XPathTransform } from "./sign.ts";
 export type { AsyncSignOptions, ExternalKey, SignerOptions, SigningKey, SignOptions } from "./node-sign.ts";
 export { Verifier, verifyXml, verifyXmlAsync, verifyXmlStream } from "./node-verify.ts";
 export { listSignatures } from "./list.ts";
@@ -22,7 +22,8 @@ export type { CanonicalizeOptions } from "./canonicalize.ts";
 export { XmlParseError, XmlSignatureError } from "./errors.ts";
 export type { XmlSignatureErrorCode } from "./errors.ts";
 export type { XmlStream } from "./stream.ts";
-export type { ElementSelector, IdAttribute } from "./select.ts";
+export { ANY_NAMESPACE } from "./select.ts";
+export type { AnyNamespace, ElementSelector, ElementStep, IdAttribute, ReferenceTarget } from "./select.ts";
 export type { SignatureSelector } from "./signature.ts";
 export { CANONICALIZATION, DIGEST, NAMESPACES, SIGNATURE, TRANSFORM } from "./uris.ts";
 export type { CanonicalizationUri, DigestUri, SignatureUri, TransformUri, XPathTransformUri } from "./uris.ts";

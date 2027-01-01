@@ -34,14 +34,18 @@ describe("canonicalizeXml", () => {
 
     test("finds an element that is there once", async () => {
         assert.equal(canonicalizeXml(xml, { algorithm: C14N, element: "root" }).toString(), '<r><a Id="a"></a><b></b><b></b></r>');
-        assert.equal(canonicalizeXml(xml, { algorithm: C14N, element: { localName: "a" } }).toString(), '<a Id="a"></a>');
-        const twice: CanonicalizeOptions = { algorithm: C14N, element: { localName: "b" } };
-        assert.throws(() => canonicalizeXml(xml, twice), /exactly once, not 2 times: an element b$/);
-        await assert.rejects(web.canonicalizeXml(xml, twice), /exactly once, not 2 times: an element b$/);
+        assert.equal(canonicalizeXml(xml, { algorithm: C14N, element: { localName: "a", namespaceUri: null } }).toString(), '<a Id="a"></a>');
+        const twice: CanonicalizeOptions = { algorithm: C14N, element: { localName: "b", namespaceUri: null } };
+        const message = /exactly once, not 2 times: an element b without a namespace$/;
+        assert.throws(() => canonicalizeXml(xml, twice), message);
+        await assert.rejects(web.canonicalizeXml(xml, twice), message);
+        const byId = (id: string, idAttributes?: string[]) => canonicalizeXml(xml, { algorithm: C14N, element: { id }, idAttributes }).toString();
+        assert.equal(byId("a", ["Id"]), '<a Id="a"></a>');
         assert.throws(
-            () => canonicalizeXml(xml, { algorithm: C14N, element: { id: "b" } }),
-            /exactly once, not 0 times: an element with the ID "b"$/
+            () => byId("b", ["Id"]),
+            /exactly once, not 0 times: an element with the ID "b"\. If the ID is in an attribute that is missing /
         );
+        assert.throws(() => byId("a"), /not 0 times: an element with the ID "a"\. Set idAttributes to the attribute that holds /);
     });
 
     test("rejects other algorithms, and a DTD that isn't allowed", () => {
@@ -53,12 +57,12 @@ describe("canonicalizeXml", () => {
 describe("canonicalizeXmlStream", () => {
     test("reads the options at once and throws while it is read", async () => {
         const xml = streamOf('<r><a Id="1"/><a Id="2"/></r>');
-        const options: CanonicalizeOptions = { algorithm: C14N, element: { id: "2" } };
+        const options: CanonicalizeOptions = { algorithm: C14N, element: { id: "2" }, idAttributes: ["Id"] };
         const canonical = canonicalizeXmlStream(xml, options);
         options.element = { id: "1" };
         assert.equal(await readAll(canonical), '<a Id="2"></a>');
         for (const [stream, wrong, message] of [
-            [xml, { algorithm: C14N, element: { localName: "a" } }, /exactly once, not 2 times/],
+            [xml, { algorithm: C14N, element: { localName: "a", namespaceUri: null } }, /exactly once, not 2 times/],
             [xml, { algorithm: C14N, element: { id: "3" } }, /exactly once, not 0 times/],
             [xml, { algorithm: BASE64 }, /base64/],
             [xml, undefined, TypeError],

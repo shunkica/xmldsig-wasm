@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createPublicKey } from "node:crypto";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { CANONICALIZATION, NAMESPACES, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
+import { ANY_NAMESPACE, CANONICALIZATION, NAMESPACES, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
 import type { ReferenceOptions, SignOptions, VerifyOptions, XPathTransform } from "../../src/index.ts";
 import { resign } from "../support/by-hand.ts";
 import { pool } from "../support/everywhere.ts";
@@ -23,7 +23,7 @@ import { details, optionsFor, permissive, publicKeyOnly, vectors, xpathTransform
 
 const { C14N, XPATH, XPATH_FILTER } = TRANSFORM;
 
-const locationIn = (localName: string): SignOptions["location"] => ({ element: { localName }, position: "append" });
+const locationIn = (localName: string): SignOptions["location"] => ({ element: { localName, namespaceUri: ANY_NAMESPACE }, position: "append" });
 
 const withoutSignature = xpathTransform("not(ancestor-or-self::ds:Signature)");
 
@@ -104,7 +104,7 @@ describe("leaving out the signature", () => {
             ["b", "append", false]
         ] as const) {
             const options = optionsFor([xpathTransform("not(ancestor-or-self::a)"), EXCLUSIVE_C14N], {
-                location: { element: { localName }, position }
+                location: { element: { localName, namespaceUri: null }, position }
             });
             if (isAccepted) {
                 assert.ok(verifyXml(signXml(xml, options), permissive).valid);

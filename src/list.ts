@@ -36,7 +36,7 @@ export interface SignatureInfo {
 export interface ListOptions {
     /** Accept documents with a DTD. */
     allowDtd?: boolean;
-    /** Only for tests: what is rejected as too much. */
+    /** What is rejected as too much. Lower it as you like, but we don't recommend raising it. */
     limits?: Limits;
 }
 

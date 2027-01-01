@@ -12,14 +12,22 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import javax.crypto.spec.SecretKeySpec;
 import javax.xml.crypto.AlgorithmMethod;
+import javax.xml.crypto.Data;
 import javax.xml.crypto.KeySelector;
 import javax.xml.crypto.KeySelectorResult;
+import javax.xml.crypto.NodeSetData;
+import javax.xml.crypto.URIDereferencer;
+import javax.xml.crypto.URIReference;
+import javax.xml.crypto.URIReferenceException;
 import javax.xml.crypto.XMLCryptoContext;
 import javax.xml.crypto.XMLStructure;
+import javax.xml.crypto.dsig.CanonicalizationMethod;
 import javax.xml.crypto.dsig.DigestMethod;
+import javax.xml.crypto.dsig.Reference;
 import javax.xml.crypto.dsig.SignedInfo;
 import javax.xml.crypto.dsig.Transform;
 import javax.xml.crypto.dsig.XMLSignature;
@@ -49,8 +57,10 @@ import org.w3c.dom.NodeList;
  * The part of java.test.ts that runs in Java: verifies and makes signatures with the XML signature code of the JDK.
  *
  * Reads a job from each line of the standard input, and writes a line with the result of each. The fields of both are separated by tabs. Those of
- * a job are "verify" and the document in base64, or "sign", the document, and the arguments of sign() below. The results are what the JDK says
- * with and without its secure validation, or "signed" and the document. If a job fails, the result is the error.
+ * a job are "verify" and the document in base64, "sign", the document, and the arguments of sign() below, or "sign message" and the document. The
+ * results are what the JDK says with and without its secure validation, or "signed" and the document. If a job fails, the result is the error.
+ *
+ * In "verify message" and "sign message", the document is one of ISO 20022, in which an empty URI is the AppHdr, and none the Document.
  */
 public class Interop {
     private static final XMLSignatureFactory FACTORY = XMLSignatureFactory.getInstance("DOM");
@@ -66,9 +76,14 @@ public class Interop {
             byte[] xml = Base64.getDecoder().decode(job[1]);
             String result;
             try {
-                result = job[0].equals("verify")
-                    ? verify(parse(xml), true) + "\t" + verify(parse(xml), false)
-                    : "signed\t" + sign(parse(xml), job[2], job[3], job[4], job[5].split(" "), job[4].contains("ecdsa") ? ec : rsa);
+                boolean isMessage = job[0].endsWith(" message");
+                if (job[0].startsWith("verify")) {
+                    result = verify(parse(xml), true, isMessage) + "\t" + verify(parse(xml), false, isMessage);
+                } else if (isMessage) {
+                    result = "signed\t" + signMessage(parse(xml), rsa);
+                } else {
+                    result = "signed\t" + sign(parse(xml), job[2], job[3], job[4], job[5].split(" "), job[4].contains("ecdsa") ? ec : rsa);
+                }
             } catch (Exception error) {
                 result = message(error);
             }
@@ -105,11 +120,14 @@ public class Interop {
     }
 
     /** @param isSecure whether with the secure validation, which is the default since Java 17 */
-    private static String verify(Document document, boolean isSecure) {
+    private static String verify(Document document, boolean isSecure, boolean isMessage) {
         try {
             Node element = document.getElementsByTagNameNS(XMLSignature.XMLNS, "Signature").item(0);
             DOMValidateContext context = new DOMValidateContext(new KeyValueSelector(), element);
             context.setProperty("org.jcp.xml.dsig.secureValidation", isSecure);
+            if (isMessage) {
+                context.setURIDereferencer(new PartsOfMessage(document));
+            }
             XMLSignature signature = FACTORY.unmarshalXMLSignature(context);
             if (signature.validate(context)) {
                 return "valid";
@@ -148,6 +166,66 @@ public class Interop {
         }
     }
 
+    /** Finds what the references of an ISO 20022 message are to. */
+    private static class PartsOfMessage implements URIDereferencer {
+        private final Document document;
+
+        PartsOfMessage(Document document) {
+            this.document = document;
+        }
+
+        @Override
+        public Data dereference(URIReference reference, XMLCryptoContext context) throws URIReferenceException {
+            String uri = reference.getURI();
+            if (uri != null && !uri.isEmpty()) {
+                return FACTORY.getURIDereferencer().dereference(reference, context);
+            }
+            List<Node> nodes = new ArrayList<>();
+            addNodes(document.getElementsByTagNameNS("*", uri == null ? "Document" : "AppHdr").item(0), nodes);
+            return new NodeSetData<Node>() {
+                @Override
+                public Iterator<Node> iterator() {
+                    return nodes.iterator();
+                }
+            };
+        }
+
+        private static void addNodes(Node node, List<Node> nodes) {
+            nodes.add(node);
+            NamedNodeMap attributes = node.getAttributes();
+            for (int i = 0; attributes != null && i < attributes.getLength(); i++) {
+                nodes.add(attributes.item(i));
+            }
+            for (Node child = node.getFirstChild(); child != null; child = child.getNextSibling()) {
+                addNodes(child, nodes);
+            }
+        }
+    }
+
+    private static Reference newReference(String uri, String... transforms) throws Exception {
+        List<Transform> list = new ArrayList<>();
+        for (String transform : transforms) {
+            list.add(FACTORY.newTransform(transform, (C14NMethodParameterSpec) null));
+        }
+        return FACTORY.newReference(uri, FACTORY.newDigestMethod(DigestMethod.SHA256, null), list, null, null);
+    }
+
+    /** Signs the KeyInfo, the AppHdr and the Document, and puts the signature into the Sgntr. @returns the document in base64 */
+    private static String signMessage(Document document, KeyPair keys) throws Exception {
+        String exclusive = CanonicalizationMethod.EXCLUSIVE;
+        SignedInfo signedInfo = FACTORY.newSignedInfo(
+            FACTORY.newCanonicalizationMethod(exclusive, (C14NMethodParameterSpec) null),
+            FACTORY.newSignatureMethod("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", null),
+            Arrays.asList(newReference("#key", exclusive), newReference("", Transform.ENVELOPED, exclusive), newReference(null, exclusive))
+        );
+        KeyInfoFactory keyInfos = FACTORY.getKeyInfoFactory();
+        KeyInfo keyInfo = keyInfos.newKeyInfo(Collections.singletonList(keyInfos.newKeyValue(keys.getPublic())), "key");
+        DOMSignContext context = new DOMSignContext(keys.getPrivate(), document.getElementsByTagNameNS("*", "Sgntr").item(0));
+        context.setURIDereferencer(new PartsOfMessage(document));
+        FACTORY.newXMLSignature(signedInfo, keyInfo).sign(context);
+        return serialize(document);
+    }
+
     /**
      * Signs an element with all of its content, and puts the signature at the end of `parentId`.
      *
@@ -175,6 +253,11 @@ public class Interop {
         List<XMLStructure> keyValue = Collections.singletonList(keyInfos.newKeyValue(keys.getPublic()));
         DOMSignContext context = new DOMSignContext(method.contains("hmac") ? new SecretKeySpec(SECRET, "HMAC") : keys.getPrivate(), parent);
         FACTORY.newXMLSignature(signedInfo, keyInfos.newKeyInfo(keyValue)).sign(context);
+        return serialize(document);
+    }
+
+    /** @returns the document in base64 */
+    private static String serialize(Document document) throws Exception {
         Transformer serializer = TransformerFactory.newInstance().newTransformer();
         serializer.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes");
         ByteArrayOutputStream output = new ByteArrayOutputStream();

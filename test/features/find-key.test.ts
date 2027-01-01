@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { createPublicKey } from "node:crypto";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { listSignatures, SIGNATURE, signXml, Verifier, verifyXml, verifyXmlAsync, verifyXmlStream } from "../../src/index.ts";
+import { DIGEST, listSignatures, NAMESPACES, SIGNATURE, signXml, Verifier, verifyXml, verifyXmlAsync, verifyXmlStream } from "../../src/index.ts";
 import type { KeyInfoDetails, KnownKey, VerifyOptions } from "../../src/index.ts";
+import { serialOf } from "../support/certificate.ts";
 import { outcomes, pool } from "../support/everywhere.ts";
 import {
     enveloped,
@@ -18,7 +19,8 @@ import {
     signerPem,
     streamOf,
     verify,
-    withoutKeyInfo
+    withoutKeyInfo,
+    idAttributes
 } from "../support/helpers.ts";
 import { trusts } from "../support/issuing.ts";
 import { noDetails, otherCertificate, signedWithKeyInfo, signWithKeyInfo, x509Data } from "../support/key-info.ts";
@@ -29,7 +31,7 @@ describe("what it gets", () => {
     test("gives findKey what KeyInfo says, and uses the key that it returns", async () => {
         const certificates = [new Uint8Array(signerCertificate.raw)];
         // too long for a number
-        const serialNumber = BigInt(`0x${signerCertificate.serialNumber}`).toString();
+        const serialNumber = serialOf(signerCertificate);
         const issuerSerial = `<X509IssuerSerial><X509IssuerName>CN=ca, O=a \n</X509IssuerName><X509SerialNumber> ${serialNumber} </X509SerialNumber></X509IssuerSerial>`;
         const issuerSerials = [{ issuerName: "CN=ca, O=a", serialNumber }];
         const subjectKeyIds = [Uint8Array.of(1, 2, 3)];
@@ -40,6 +42,12 @@ describe("what it gets", () => {
             [
                 signedWithKeyInfo(`<X509Data>${issuerSerial}<X509SKI>AQID</X509SKI><X509SubjectName>CN=signer</X509SubjectName></X509Data>`),
                 { issuerSerials, subjectKeyIds, subjectNames: ["CN=signer"] }
+            ],
+            [
+                signedWithKeyInfo(
+                    `<X509Data xmlns:d="${NAMESPACES.dsig11}">${["urn:other", DIGEST.SHA256].map(algorithm => `<d:X509Digest Algorithm="${algorithm}">AQID</d:X509Digest>`).join("")}</X509Data>`
+                ),
+                { digests: ["urn:other", DIGEST.SHA256].map(algorithm => ({ algorithm, value: Uint8Array.of(1, 2, 3) })) }
             ]
         ] as [string, Partial<KeyInfoDetails>][]) {
             const calls: unknown[][] = [];
@@ -49,13 +57,13 @@ describe("what it gets", () => {
                     calls.push(args);
                     return key;
                 };
-            const node: VerifyOptions = { key: { findKey: find({ publicKey: signerCertificate }) } };
-            const waiting: VerifyOptions = { key: { findKey: find(Promise.resolve({ publicKey: signerCertificate })) } };
+            const node: VerifyOptions = { key: { findKey: find({ publicKey: signerCertificate }) }, idAttributes };
+            const waiting: VerifyOptions = { key: { findKey: find(Promise.resolve({ publicKey: signerCertificate })) }, idAttributes };
             assert.ok(verifyXml(xml, node).valid);
             assert.ok((await verifyXmlAsync(xml, node)).valid);
             assert.ok((await verifyXmlAsync(xml, waiting)).valid);
             assert.ok((await verifyXmlStream(streamOf(xml), waiting)).valid);
-            assert.ok((await web.verifyXml(xml, { key: { findKey: find(Promise.resolve({ publicKey: publicPem })) } })).valid);
+            assert.ok((await web.verifyXml(xml, { key: { findKey: find(Promise.resolve({ publicKey: publicPem })) }, idAttributes })).valid);
             const details = { ...noDetails, ...expected };
             assert.deepEqual(calls, Array(5).fill([details, SIGNATURE.RSA_SHA256]));
             assert.deepEqual(listSignatures(xml)[0].keyInfo, details);
@@ -90,6 +98,8 @@ describe("what it gets", () => {
             "<X509Data><X509SKI>=</X509SKI></X509Data>",
             "<X509Data><X509IssuerSerial><X509IssuerName>CN=a</X509IssuerName></X509IssuerSerial></X509Data>",
             "<X509Data><X509SubjectName><a/></X509SubjectName></X509Data>",
+            `<X509Data><X509Digest xmlns="${NAMESPACES.dsig11}">AQID</X509Digest></X509Data>`,
+            `<X509Data><X509Digest Algorithm="${DIGEST.SHA256}">AQID</X509Digest></X509Data>`,
             "<KeyValue><x/></KeyValue>"
         ]) {
             const xml = signedWithKeyInfo(`<KeyName>a</KeyName>${x509Data(signerCertificate)}${unreadable}`);
@@ -108,9 +118,9 @@ describe("what it returns", () => {
             [trusts(otherCertificate), "The signing certificate is not trusted"]
         ] as const) {
             assert.deepEqual(await outcomes(signed, { findKey: () => key }), Array(3).fill(expected));
-            assert.deepEqual(outcome(await verifyXmlAsync(signed, { key: { findKey: async () => key } })), expected);
+            assert.deepEqual(outcome(await verifyXmlAsync(signed, { key: { findKey: async () => key }, idAttributes })), expected);
         }
-        const hmac = signXml("<r/>", { secret, references: rootReferences });
+        const hmac = signXml("<r/>", { secret, references: rootReferences, idAttributes });
         assert.deepEqual(await outcomes(hmac, { findKey: () => ({ secret }) }), Array(3).fill(["r"]));
     });
 
@@ -163,7 +173,7 @@ describe("how it is called", () => {
                 return this.#key;
             }
         }
-        const options = { key: new Directory() };
+        const options = { key: new Directory(), idAttributes };
         const [verifier, inBrowser] = [new Verifier(options), new web.Verifier(options)];
         for (const { valid } of [
             verifyXml(signed, options),
@@ -181,12 +191,12 @@ describe("how it is called", () => {
 
     test("refuses a promise where it can't be waited for", async () => {
         for (const findKey of [async () => ({ publicKey: signerCertificate }), () => Promise.reject(new Error("unhandled"))]) {
-            assert.throws(() => verifyXml(signed, { key: { findKey } }), /verifyXml can't wait for findKey; use verifyXmlAsync/);
+            assert.throws(() => verifyXml(signed, { key: { findKey }, idAttributes }), /verifyXml can't wait for findKey; use verifyXmlAsync/);
         }
         // oxlint-disable-next-line unicorn/no-thenable
         const thenable = { then: (resolve: (key: KnownKey) => void) => resolve({ publicKey: signerCertificate }) } as Promise<KnownKey>;
         assert.throws(() => verifyXml(signed, { key: { findKey: () => thenable } }), /can't wait/);
-        assert.ok((await verifyXmlAsync(signed, { key: { findKey: () => thenable } })).valid);
+        assert.ok((await verifyXmlAsync(signed, { key: { findKey: () => thenable }, idAttributes })).valid);
     });
 
     test("refuses a function in a pool", async () => {
@@ -201,7 +211,7 @@ describe("how it is called", () => {
             bytes.fill(0x20);
             return { publicKey: signerCertificate };
         };
-        const result = await verifyXmlAsync(bytes, { key: { findKey } });
+        const result = await verifyXmlAsync(bytes, { key: { findKey }, idAttributes });
         assert.match(result.valid ? result.references[0].getSignedContent().toString() : "", />one</);
     });
 });

@@ -179,7 +179,16 @@ export function certificateBytes({
 }
 
 /** A certificate with any type of key, and an empty signature. */
-export const certificateWith = (publicKey: KeyObject): X509Certificate => createCertificate({ publicKey });
+export const certificateWith = (publicKey: KeyObject | Uint8Array): X509Certificate => createCertificate({ publicKey });
+
+/** In decimal, as in an X509SerialNumber. */
+export const serialOf = ({ serialNumber }: X509Certificate): string => BigInt(`0x${serialNumber}`).toString();
+
+/** The SubjectPublicKeyInfo of an SM2 key, which Node.js can read, but doesn't name the type of. */
+export const SM2_KEY = Buffer.from(
+    "3059301306072a8648ce3d020106082a811ccf5501822d03420004770c4d80277671fc3ccf886ada69b65c2e049c0a59b6d77587e6d25ef1feb9b8d3cb5e339ff3efc0d115c9883732dc21551d65ed6bce22613489286c2a313f9a",
+    "hex"
+);
 
 /** The SubjectPublicKeyInfo of a GOST R 34.10-2012 key, which OpenSSL can't read. */
 export const UNKNOWN_KEY = der(0x30, algorithm("2a85030701010101"), der(0x03, Buffer.alloc(65)));
@@ -191,6 +200,9 @@ export const rsaKey = (type: "rsa" | "rsa-pss", exponentSize: number): Buffer =>
     return der(0x30, algorithm(oid, ...(type === "rsa" ? [NULL] : [])), der(0x03, Uint8Array.of(0), der(0x30, integer(256), integer(exponentSize))));
 };
 
-/** The SubjectPublicKeyInfo of an RSA key, but only for RSASSA-PSS with SHA-512 and a salt of 64 bytes. */
-export const onlyForPss = (publicKey: KeyObject): Buffer =>
-    der(0x30, algorithm(RSASSA_PSS, pss(SHA512, 64)), der(0x03, Uint8Array.of(0), publicKey.export({ format: "der", type: "pkcs1" })));
+/** The SubjectPublicKeyInfo of an RSA key, but only for RSASSA-PSS. @param parameters none to allow any hash */
+export const pssKey = (publicKey: KeyObject, ...parameters: Uint8Array[]): Buffer =>
+    der(0x30, algorithm(RSASSA_PSS, ...parameters), der(0x03, Uint8Array.of(0), publicKey.export({ format: "der", type: "pkcs1" })));
+
+/** The SubjectPublicKeyInfo of an RSA key, but only for RSASSA-PSS with SHA-512 and a salt of at least this size. */
+export const onlyForPss = (publicKey: KeyObject, saltLength = 64): Buffer => pssKey(publicKey, pss(SHA512, saltLength));

@@ -1,17 +1,19 @@
 // Decides who may have signed: which keys KeyInfo gives, which of them are accepted, and which error is reported. Shared by Node.js and
 // browsers, which only supply `KeyTools` for node:crypto and Web Crypto. Make all decisions here, not in those.
-import { MIN_LEGACY_RSA_BITS, MIN_RSA_BITS, rejectSmallKey } from "./algorithms.ts";
+import { findDigestName, MIN_LEGACY_RSA_BITS, MIN_RSA_BITS, rejectSmallKey } from "./algorithms.ts";
 import type { SignatureMethod } from "./algorithms.ts";
 import type { Budget } from "./budget.ts";
 import { equalBytes } from "./bytes.ts";
 import { signatureMismatch, toError, XmlSignatureError } from "./errors.ts";
-import { describeKeyInfo, KeyLookupError, noKeyFound, readKeySource, rejectValidityOptions } from "./key-info.ts";
+import { describeKeyInfo, KeyLookupError, noKeyFound, readIdentifiers, readKeySource, rejectValidityOptions } from "./key-info.ts";
 import type { KeyInfoDetails, KeyOptions, KeyOptionsOrLookup, ValidityOptions } from "./key-info.ts";
 import { qualifiedName } from "./parse.ts";
 import { base64Content, CERTIFICATE_SIZE, certificateElements, childrenNamed, noKeyIn } from "./signature.ts";
-import type { Fragment, SignatureFinder } from "./signature.ts";
-import { useOption } from "./snapshot.ts";
-import { brokenHashes } from "./x509.ts";
+import type { Fragment, IdentifierElements, SignatureFinder } from "./signature.ts";
+import { useEach, useOption } from "./snapshot.ts";
+import { DIGEST } from "./uris.ts";
+import { brokenHashes, readCertificateIds } from "./x509.ts";
+import type { CertificateIds } from "./x509.ts";
 
 /** The fields of a certificate that are used, as in an X509Certificate of node:crypto. */
 export interface CertificateFields {
@@ -52,6 +54,8 @@ export interface KeyTools<Key, Certificate extends CertificateFields> {
     readonly rsaBits: (key: Key) => Answer<number | undefined>;
     /** Whether the key made the signature of the certificate. */
     readonly isSignedBy: (certificate: Certificate, key: Key) => Answer<boolean>;
+    /** Of the certificate in DER. @param name such as "SHA-256" */
+    readonly hash: (name: string, certificate: Certificate) => Answer<Uint8Array>;
 }
 
 /** Read what the option `key` can have. All of them throw if it is unusable. */
@@ -173,9 +177,7 @@ function readKnownTrust<Key, Certificate extends CertificateFields, PublicKeyInp
     if (trustedCertificates === undefined && trustedKeys === undefined) {
         throw new TypeError("key needs one of publicKey, secret, trustedCertificates, trustedKeys, findKey and acceptAnyCertificate: true");
     }
-    const certificates = (trustedCertificates ?? []).flatMap((input, i) =>
-        useOption(`key.trustedCertificates[${i}]`, input, readers.readCertificates)
-    );
+    const certificates = useEach("key.trustedCertificates", trustedCertificates, readers.readCertificates);
     const keys = (trustedKeys ?? []).flatMap((input, i) => {
         const name = `key.trustedKeys[${i}]`;
         return useOption(name, input, readers.readTrustedKeys).map(key => [name, key] as const);
@@ -239,21 +241,25 @@ export function* findSigner<Key, Certificate extends CertificateFields>(
 ): Steps<Signer<Certificate>> {
     const known = trust.kind === "lookup" ? yield* lookUp(trust.find, signed, tools) : trust;
     const { method, data, signature } = signed;
-    const { candidates, unreadable } = yield* readCandidates(known, signed, tools);
+    const { candidates, hint = "" } = yield* readCandidates(known, signed, tools);
     const signers: (Signer<Certificate> & { readonly key: Key })[] = [];
     const failures: (false | string)[] = [];
     for (const candidate of candidates) {
         const answer = yield* valueOf(tools.verify(method, candidate.key, data, signature));
         if (answer === true) {
-            signers.push({ key: candidate.key, ...(yield* judge(candidate, known, method.algorithm, weak, tools)) });
+            const signer = { key: candidate.key, ...(yield* judge(candidate, known, method.algorithm, weak, tools)) };
+            signers.push(signer);
+            if (signer.certificate && !signer.problem) {
+                // preferred to any other
+                break;
+            }
         } else {
             failures.push(answer);
         }
     }
     if (signers.length === 0) {
         const { message } = signatureMismatch(failures.includes(false) ? undefined : (failures[0] as string));
-        // the certificate that can't be read may be the one of the signer
-        throw signatureMismatch(message + (unreadable ? `. Another certificate in KeyInfo can't be read: ${unreadable.message}` : ""));
+        throw signatureMismatch(message + hint);
     }
     // several certificates can have the key
     const signer =
@@ -295,6 +301,8 @@ function* lookUp<Key, Certificate extends CertificateFields>(
 interface Candidate<Key, Certificate> {
     readonly key: Key;
     readonly certificate?: Certificate | undefined;
+    /** Whether the certificate is from `trustedCertificates`, so that it isn't looked for there again. */
+    readonly isTrusted?: true;
 }
 
 interface Candidates<Key, Certificate> {
@@ -304,28 +312,32 @@ interface Candidates<Key, Certificate> {
 }
 
 /**
- * All certificates that KeyInfo leads to, which may be in any order (https://www.w3.org/TR/xmldsig-core1/#sec-X509Data), or its KeyValue without
- * one.
+ * All certificates that KeyInfo has or refers to, which may be in any order (https://www.w3.org/TR/xmldsig-core1/#sec-X509Data). Without one, the
+ * trusted ones that it identifies, and its KeyValue.
+ *
+ * @returns with a hint for the error if the signature is by none of them
  */
 function* readCandidates<Key, Certificate extends CertificateFields>(
     trust: KnownTrust<Key, Certificate>,
-    { keyInfo, finder }: Signed,
+    { keyInfo, finder, data, signature }: Signed,
     tools: KeyTools<Key, Certificate>
-): Steps<Candidates<Key, Certificate>> {
+): Steps<{ readonly candidates: readonly Candidate<Key, Certificate>[]; readonly hint?: string }> {
     if (trust.kind === "key") {
         return { candidates: [trust] };
     }
     if (!keyInfo) {
         throw new XmlSignatureError("The signature has no KeyInfo");
     }
-    const { elements, additional, problem } = certificateElements(keyInfo, finder.tokens, finder.budget);
+    const { elements, additional, identifiers, problem } = certificateElements(keyInfo, finder.tokens, finder.budget);
     const own = yield* readCertificates(elements, finder.budget, tools);
     const others = yield* readCertificates(additional, finder.budget, tools);
-    const candidates = [...own.candidates, ...others.candidates];
-    const unreadable = problem ?? own.unreadable ?? others.unreadable;
-    const usesKeyValue = trust.kind === "trusted";
-    // a token doesn't replace it if KeyInfo has certificates that can't be read: it may be somebody else's
-    const [keyValue] = usesKeyValue && own.candidates.length === 0 ? childrenNamed(keyInfo, "KeyValue") : [];
+    // a token doesn't replace the following if KeyInfo has certificates that can't be read: it may be somebody else's
+    const usesTrusted = own.candidates.length === 0 && trust.kind === "trusted";
+    const identified: Identified<Key, Certificate> = usesTrusted
+        ? yield* readIdentified(identifiers, trust.certificates, data.length + signature.length, finder.budget, tools)
+        : { candidates: [] };
+    const candidates = [...own.candidates, ...others.candidates, ...identified.candidates];
+    const [keyValue] = usesTrusted ? childrenNamed(keyInfo, "KeyValue") : [];
     if (keyValue) {
         try {
             candidates.push(yield* readKeyValue(keyValue, tools));
@@ -335,10 +347,130 @@ function* readCandidates<Key, Certificate extends CertificateFields>(
             }
         }
     }
+    const unreadable = own.unreadable ?? others.unreadable;
     if (candidates.length === 0) {
-        throw unreadable ?? noKeyIn(keyInfo, usesKeyValue ? "certificate or KeyValue" : "certificate");
+        throw unreadable ?? identified.problem ?? problem ?? noKeyIn(keyInfo, usesTrusted ? "certificate or KeyValue" : "certificate");
     }
-    return { candidates, unreadable };
+    // the certificate that can't be read may be the one of the signer
+    const missing = unreadable ?? (identified.hint === undefined ? problem : undefined);
+    return { candidates, hint: missing ? `. Another certificate in KeyInfo can't be read: ${missing.message}` : identified.hint };
+}
+
+interface Identified<Key, Certificate> {
+    readonly candidates: readonly Candidate<Key, Certificate>[];
+    /** Why there is none, if KeyInfo identifies any. */
+    readonly problem?: XmlSignatureError | undefined;
+    /** If there are any. */
+    readonly hint?: string;
+}
+
+/**
+ * The trusted certificates that KeyInfo identifies. That is only a hint, which anyone can write and which can also fit others: the signature
+ * shows whether it is right. So the name of the issuer, which can be written in many ways, doesn't have to fit.
+ *
+ * @param work what it takes to verify with each of them: SignedInfo is hashed, and Web Crypto copies the signature value
+ */
+function* readIdentified<Key, Certificate extends CertificateFields>(
+    identifiers: IdentifierElements,
+    trusted: readonly Certificate[],
+    work: number,
+    budget: Budget,
+    tools: KeyTools<Key, Certificate>
+): Steps<Identified<Key, Certificate>> {
+    const { issuerSerials, subjectKeyIds, thumbprints, digests } = readIdentifiers(identifiers, budget);
+    const hashes = [...thumbprints.map(value => ({ algorithm: DIGEST.SHA1, value })), ...digests];
+    const supported = hashes.flatMap(({ algorithm, value }) => {
+        const name = findDigestName(algorithm);
+        return name === undefined ? [] : [{ name, value }];
+    });
+    const names = [
+        ...(issuerSerials.length > 0 ? ["serial number"] : []),
+        ...(subjectKeyIds.length > 0 ? ["SubjectKeyIdentifier"] : []),
+        ...(hashes.length > 0 ? ["hash"] : [])
+    ].join(" and ");
+    if (trusted.length === 0 || names === "") {
+        return { candidates: [] };
+    }
+    const serialNumbers = issuerSerials.map(({ serialNumber }) => shortest(serialNumber));
+    const candidates: Candidate<Key, Certificate>[] = [];
+    let problem = untrusted(`None of the trustedCertificates has the ${names} that KeyInfo identifies the certificate by`);
+    for (const certificate of trusted) {
+        const { serialNumber, subjectKeyId } = idsOf(certificate);
+        const isIdentified =
+            (serialNumber !== undefined && serialNumbers.includes(serialNumber)) ||
+            (subjectKeyId !== undefined && subjectKeyIds.some(id => equalBytes(id, subjectKeyId))) ||
+            (yield* hasHash(certificate, supported, tools));
+        if (isIdentified) {
+            // any number of them can have the same serial number
+            budget.spend(work);
+            try {
+                candidates.push({ key: yield* loadKeyOf(certificate, tools), certificate, isTrusted: true });
+            } catch (error) {
+                problem = new XmlSignatureError(`The trusted certificate has a key that isn't supported: ${toError(error).message}`);
+            }
+        }
+    }
+    return candidates.length === 0
+        ? { candidates, problem }
+        : { candidates, hint: `. KeyInfo only has the ${names} of the certificate, so it may be another one than in trustedCertificates` };
+}
+
+/** A decimal number as `readCertificateIds` writes it. Not with BigInt, which takes quadratic time for one that has many digits. */
+const shortest = (number: string) => number.replace(/^(?:\+|(-))?0*(?=\d)/, "$1").replace(/^-0$/, "0");
+
+/** Throws if the key can't be used. */
+function* loadKeyOf<Key, Certificate extends CertificateFields>(certificate: Certificate, tools: KeyTools<Key, Certificate>): Steps<Key> {
+    const key = tools.keyOf(certificate);
+    yield* valueOf(tools.load?.(key));
+    return key;
+}
+
+type KnownIds = Partial<Pick<CertificateIds, "serialNumber" | "subjectKeyId">>;
+
+// of the trusted certificates, which a Verifier compares with every document
+const knownIds = new WeakMap<CertificateFields, KnownIds>();
+const knownHashes = new WeakMap<CertificateFields, Map<string, Uint8Array>>();
+
+/** Empty if they can't be read. */
+function idsOf(certificate: CertificateFields): KnownIds {
+    let found = knownIds.get(certificate);
+    if (!found) {
+        try {
+            const { serialNumber, subjectKeyId } = readCertificateIds(certificate.raw);
+            // otherwise it would keep a copy of the whole certificate
+            found = { serialNumber, subjectKeyId: subjectKeyId?.slice() };
+        } catch {
+            found = {};
+        }
+        knownIds.set(certificate, found);
+    }
+    return found;
+}
+
+function* hashOf<Key, Certificate extends CertificateFields>(
+    certificate: Certificate,
+    name: string,
+    tools: KeyTools<Key, Certificate>
+): Steps<Uint8Array> {
+    const known = knownHashes.get(certificate) ?? new Map<string, Uint8Array>();
+    knownHashes.set(certificate, known);
+    const hash = known.get(name) ?? (yield* valueOf(tools.hash(name, certificate)));
+    known.set(name, hash);
+    return hash;
+}
+
+/** @param hashes with the names of their algorithms */
+function* hasHash<Key, Certificate extends CertificateFields>(
+    certificate: Certificate,
+    hashes: readonly { readonly name: string; readonly value: Uint8Array }[],
+    tools: KeyTools<Key, Certificate>
+): Steps<boolean> {
+    for (const { name, value } of hashes) {
+        if (equalBytes(value, yield* hashOf(certificate, name, tools))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** @returns those that can be read, and why the first of the others can't, which may not matter */
@@ -382,9 +514,7 @@ function* readCertificate<Key, Certificate extends CertificateFields>(
     try {
         const certificate = tools.parseCertificate(bytes);
         problem = "has a key that isn't supported";
-        const key = tools.keyOf(certificate);
-        yield* valueOf(tools.load?.(key));
-        return { key, certificate };
+        return { key: yield* loadKeyOf(certificate, tools), certificate };
     } catch (error) {
         throw new XmlSignatureError(`${qualifiedName(element.element)} ${problem}: ${toError(error).message}`);
     }
@@ -392,7 +522,7 @@ function* readCertificate<Key, Certificate extends CertificateFields>(
 
 /** Whether a key is accepted that made the signature. @returns any problem, also other ones than those of a validity period */
 function* judge<Key, Certificate extends CertificateFields>(
-    { key, certificate }: Candidate<Key, Certificate>,
+    { key, certificate, isTrusted }: Candidate<Key, Certificate>,
     trust: KnownTrust<Key, Certificate>,
     algorithm: string,
     weak: Weak,
@@ -406,7 +536,7 @@ function* judge<Key, Certificate extends CertificateFields>(
     if (trust.kind === "any") {
         return { unverifiedCertificate: certificate, problem: outdated };
     }
-    const untrustedCertificate = certificate && (yield* trustProblem(certificate, trust, weak, tools));
+    const untrustedCertificate = certificate && !isTrusted ? yield* trustProblem(certificate, trust, weak, tools) : undefined;
     if (certificate && !untrustedCertificate) {
         return { certificate, problem: outdated };
     }

@@ -16,8 +16,10 @@ import {
     secret,
     signerCertificate,
     signerKey,
-    signerPem
+    signerPem,
+    idAttributes
 } from "../support/helpers.ts";
+import { x509Data } from "../support/key-info.ts";
 
 const withKeyValue = signXml("<r/>", { ...enveloped, keyInfo: { keyValue: true } });
 
@@ -39,20 +41,20 @@ describe("signing with a CryptoKey", () => {
         ] as const) {
             // the private key doesn't have to be extractable
             const { privateKey, publicKey } = (await crypto.subtle.generateKey(algorithm, false, ["sign", "verify"])) as CryptoKeyPair;
-            const signed = await web.signXml("<r/>", { privateKey, references });
+            const signed = await web.signXml("<r/>", { privateKey, references, idAttributes });
             assert.ok(signed.includes(`<SignatureMethod Algorithm="${uri}"/>`), uri);
-            assert.ok((await web.verifyXml(signed, { key: { publicKey } })).valid, uri);
-            assert.ok(verifyXml(signed, { key: { publicKey: KeyObject.from(publicKey) } }).valid, uri);
+            assert.ok((await web.verifyXml(signed, { key: { publicKey }, idAttributes })).valid, uri);
+            assert.ok(verifyXml(signed, { key: { publicKey: KeyObject.from(publicKey) }, idAttributes }).valid, uri);
         }
         for (const [hash, uri] of [
             ["SHA-256", SIGNATURE.HMAC_SHA256],
             ["SHA-384", SIGNATURE.HMAC_SHA384],
             ["SHA-512", SIGNATURE.HMAC_SHA512]
         ] as const) {
-            const signed = await web.signXml("<r/>", { secret: await importSecret(hash, "sign"), references });
+            const signed = await web.signXml("<r/>", { secret: await importSecret(hash, "sign"), references, idAttributes });
             assert.ok(signed.includes(`<SignatureMethod Algorithm="${uri}"/>`), uri);
-            assert.ok((await web.verifyXml(signed, { key: { secret: await importSecret(hash, "verify") } })).valid, uri);
-            assert.ok(verifyXml(signed, { key: { secret } }).valid, uri);
+            assert.ok((await web.verifyXml(signed, { key: { secret: await importSecret(hash, "verify") }, idAttributes })).valid, uri);
+            assert.ok(verifyXml(signed, { key: { secret }, idAttributes }).valid, uri);
         }
     });
 
@@ -97,14 +99,14 @@ describe("verifying with a CryptoKey", () => {
     });
 
     test("says that a CryptoKey is for another algorithm", async () => {
-        const hmac = signXml("<r/>", { secret, references, signatureAlgorithm: SIGNATURE.HMAC_SHA512 });
+        const hmac = signXml("<r/>", { secret, references, signatureAlgorithm: SIGNATURE.HMAC_SHA512, idAttributes });
         const forPss = await importPublicKey({ name: "RSA-PSS", hash: "SHA-256" });
         for (const [xml, key, algorithm] of [
             [hmac, { secret: await importSecret("SHA-256", "verify") }, SIGNATURE.HMAC_SHA512],
             [hmac, { publicKey: forPss }, SIGNATURE.HMAC_SHA512],
             [withKeyValue, { publicKey: forPss }, SIGNATURE.RSA_SHA256]
         ] as const) {
-            const result = await web.verifyXml(xml, { key });
+            const result = await web.verifyXml(xml, { key, idAttributes });
             assert.ok(!result.valid && result.error instanceof XmlSignatureError);
             assert.equal(result.error.code, "SIGNATURE_MISMATCH");
             assert.equal(result.error.message, `The key's algorithm does not match ${algorithm}`);
@@ -113,20 +115,26 @@ describe("verifying with a CryptoKey", () => {
 
     test("tries the compatible CryptoKey when the same RSA public key is bound to different hashes", async () => {
         const keys = await Promise.all(["SHA-256", "SHA-512"].map(hash => importPublicKey({ name: "RSASSA-PKCS1-v1_5", hash })));
-        const signed = signXml("<r/>", { privateKey, references, keyInfo: { keyValue: true }, signatureAlgorithm: SIGNATURE.RSA_SHA512 });
+        const signed = signXml("<r/>", {
+            privateKey,
+            references,
+            keyInfo: { keyValue: true },
+            signatureAlgorithm: SIGNATURE.RSA_SHA512,
+            idAttributes
+        });
         for (const trustedKeys of [keys, keys.toReversed()]) {
-            assert.ok((await web.verifyXml(signed, { key: { trustedKeys } })).valid);
+            assert.ok((await web.verifyXml(signed, { key: { trustedKeys }, idAttributes })).valid);
         }
-        assert.ok(!(await web.verifyXml(signed, { key: { trustedKeys: [keys[0]] } })).valid);
+        assert.ok(!(await web.verifyXml(signed, { key: { trustedKeys: [keys[0]] }, idAttributes })).valid);
     });
 
     test("only takes CryptoKeys as trustedKeys that others can be compared with", async () => {
         const { privateKey, publicKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-        const signed = await web.signXml("<r/>", { privateKey, references, keyInfo: { keyValue: true } });
-        assert.ok((await web.verifyXml(signed, { key: { trustedKeys: [publicKey] } })).valid);
+        const signed = await web.signXml("<r/>", { privateKey, references, keyInfo: { keyValue: true }, idAttributes });
+        assert.ok((await web.verifyXml(signed, { key: { trustedKeys: [publicKey] }, idAttributes })).valid);
         const jwk = await crypto.subtle.exportKey("jwk", publicKey);
         const hidden = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-        assert.ok((await web.verifyXml(signed, { key: { publicKey: hidden } })).valid);
+        assert.ok((await web.verifyXml(signed, { key: { publicKey: hidden }, idAttributes })).valid);
         const message = /^TypeError: key\.trustedKeys\[1\] can't be used: it has to be extractable/;
         assert.throws(() => new web.Verifier({ key: { trustedKeys: [publicKey, hidden] } }), message);
     });
@@ -150,7 +158,7 @@ describe("keys that Web Crypto can't use", () => {
 
     test("says so about a KeyValue, and about DSA", async () => {
         const point = generateKeyPairSync("ec", { namedCurve: "P-256" });
-        const signed = signXml("<r/>", { privateKey: point.privateKey, references, keyInfo: { keyValue: true } });
+        const signed = signXml("<r/>", { privateKey: point.privateKey, references, keyInfo: { keyValue: true }, idAttributes });
         // both coordinates are 0, which isn't on the curve
         const elsewhere = Buffer.concat([Uint8Array.of(4), Buffer.alloc(64)]).toString("base64");
         const invalid = replace(signed, /(?<=<dsig11:PublicKey>)[^<]*/, elsewhere);
@@ -167,7 +175,7 @@ describe("keys that Web Crypto can't use", () => {
 
     test("tries the other curves if a browser doesn't have one, but not after another error", async context => {
         const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384" });
-        const signed = signXml("<r/>", { privateKey, references });
+        const signed = signXml("<r/>", { privateKey, references, idAttributes });
         const importKey = crypto.subtle.importKey.bind(crypto.subtle) as (...args: unknown[]) => Promise<CryptoKey>;
         for (const [name, expected] of [
             ["NotSupportedError", "valid"],
@@ -179,7 +187,7 @@ describe("keys that Web Crypto can't use", () => {
                 }
                 return importKey(...args);
             });
-            const result = web.verifyXml(signed, { key: { publicKey: pemOf(publicKey) } });
+            const result = web.verifyXml(signed, { key: { publicKey: pemOf(publicKey) }, idAttributes });
             assert.equal(await result.then(({ valid }) => (valid ? "valid" : "invalid"), String), expected);
             mock.restore();
         }
@@ -194,12 +202,12 @@ describe("keys that Web Crypto can't use", () => {
         ].map(publicKey => certificateWith(publicKey));
         // each of their keys is compared with the KeyValue
         const trustedCertificates = [...certificates.map(({ raw }) => raw), signerPem];
-        assert.ok((await web.verifyXml(withKeyValue, { key: { trustedCertificates } })).valid);
+        assert.ok((await web.verifyXml(withKeyValue, { key: { trustedCertificates }, idAttributes })).valid);
 
         const [own] = certificates;
-        const signed = signXml("<r/>", { privateKey: secp256k1.privateKey, references, keyInfo: { certificates: [own] } });
-        assert.ok(verifyXml(signed, { key: { trustedCertificates: [own] } }).valid);
-        const result = await web.verifyXml(signed, { key: { trustedCertificates: [signerPem, own.raw] } });
+        const signed = signXml("<r/>", { privateKey: secp256k1.privateKey, references, keyInfo: { certificates: [own] }, idAttributes });
+        assert.ok(verifyXml(signed, { key: { trustedCertificates: [own] }, idAttributes }).valid);
+        const result = await web.verifyXml(signed, { key: { trustedCertificates: [signerPem, own.raw] }, idAttributes });
         assert.match(String(!result.valid && result.error), /X509Certificate has a key that isn't supported: Web Crypto can't import /);
     });
 
@@ -209,18 +217,18 @@ describe("keys that Web Crypto can't use", () => {
         const certificates = [certificateWith(small), signerCertificate].map(({ raw }) => new Uint8Array(raw));
         const key = { trustedCertificates: [signerPem] };
         for (const signatureAlgorithm of [SIGNATURE.RSA_PSS_SHA256, SIGNATURE.RSA_PSS_SHA384, SIGNATURE.RSA_PSS_SHA512]) {
-            const signWith = (certificates: Uint8Array[]) =>
-                web.signXml("<r/>", { privateKey: signerKey, signatureAlgorithm, references, keyInfo: { certificates } });
+            const signWith = (keyInfo: web.SignOptions["keyInfo"]) =>
+                web.signXml("<r/>", { privateKey: signerKey, signatureAlgorithm, references, keyInfo, idAttributes });
             for (const inAnyOrder of [certificates, certificates.toReversed()]) {
-                const signed = await signWith(inAnyOrder);
-                const result = await web.verifyXml(signed, { key });
+                const signed = await signWith({ certificates: inAnyOrder });
+                const result = await web.verifyXml(signed, { key, idAttributes });
                 assert.ok(result.valid, result.valid ? "" : result.error.message);
-                assert.ok(verifyXml(signed, { key }).valid);
+                assert.ok(verifyXml(signed, { key, idAttributes }).valid);
             }
-            const signed = await signWith([certificates[0]]);
+            const signed = await signWith({ xml: x509Data(certificateWith(small)) });
             for (const result of [
-                verifyXml(signed, { key: { acceptAnyCertificate: true } }),
-                await web.verifyXml(signed, { key: { acceptAnyCertificate: true } })
+                verifyXml(signed, { key: { acceptAnyCertificate: true }, idAttributes }),
+                await web.verifyXml(signed, { key: { acceptAnyCertificate: true }, idAttributes })
             ]) {
                 assert.equal(!result.valid && (result.error as XmlSignatureError).code, "SIGNATURE_MISMATCH");
             }

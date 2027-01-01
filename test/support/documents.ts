@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import { createPublicKey } from "node:crypto";
 import { signXml, verifyXml } from "../../src/index.ts";
-import type { ReferenceOptions, SignatureOptions, SignerOptions, SignOptions, TransformUri, VerifyOptions } from "../../src/index.ts";
+import type {
+    ReferenceOptions,
+    ReferenceTarget,
+    SignatureOptions,
+    SignerOptions,
+    SignOptions,
+    TransformUri,
+    VerifyOptions
+} from "../../src/index.ts";
 import {
     enveloped,
     ENVELOPED_SIGNATURE,
@@ -62,7 +70,7 @@ export const xades = signXml(UBL, xadesOptions);
 
 // SAML: the identity provider signs the assertion, the response, or both
 export const SAMLP = "urn:oasis:names:tc:SAML:2.0:protocol";
-const SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
+export const SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
 const RESPONSE = `<samlp:Response xmlns:samlp="${SAMLP}" xmlns:saml="${SAML}" ID="_response"><saml:Issuer>idp</saml:Issuer><samlp:Status/><saml:Assertion ID="_assertion"><saml:Issuer>idp</saml:Issuer><saml:Subject>user</saml:Subject></saml:Assertion></samlp:Response>`;
 
 function signSaml(xml: string, id: string): string {
@@ -72,11 +80,40 @@ function signSaml(xml: string, id: string): string {
         idAttributes: ["ID"],
         references: [{ target: { id }, transforms: [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N] }],
         keyInfo: { certificates: [signerCertificate] },
-        location: { element: { localName: id === "_response" ? "Status" : "Subject" }, position: "before" }
+        location: {
+            element: id === "_response" ? { localName: "Status", namespaceUri: SAMLP } : { localName: "Subject", namespaceUri: SAML },
+            position: "before"
+        }
     });
 }
 
 export const samlResponse = signSaml(signSaml(RESPONSE, "_assertion"), "_response");
+
+const HEAD = "urn:iso:std:iso:20022:tech:xsd:head.001.001.01";
+const PACS = "urn:iso:std:iso:20022:tech:xsd:pacs.008.001.08";
+const appHdr = { localName: "AppHdr", namespaceUri: HEAD };
+const business = { localName: "Document", namespaceUri: PACS };
+
+/** What is signed of an ISO 20022 message: an empty URI is the header, and none the document. */
+export const iso20022 = {
+    appHdr,
+    business,
+    targets: [
+        { uri: "", target: appHdr },
+        { uri: null, target: business }
+    ] satisfies ReferenceTarget[],
+    /** With the `id` "key" for the KeyInfo. */
+    references: [
+        { target: { id: "key" }, transforms: [EXCLUSIVE_C14N] },
+        { uri: "", target: appHdr, transforms: [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N] },
+        { uri: null, target: business, transforms: [EXCLUSIVE_C14N] }
+    ] satisfies ReferenceOptions[],
+    /** As Pix has it, with default namespaces, and as Mastercard does, with prefixes that are declared around both. */
+    messages: {
+        Envelope: `<Envelope xmlns="urn:e"><AppHdr xmlns="${HEAD}"><BizMsgIdr>M1</BizMsgIdr><Sgntr></Sgntr></AppHdr><Document xmlns="${PACS}"><Amt Ccy="BRL">1.00</Amt></Document></Envelope>`,
+        RequestPayload: `<r:RequestPayload xmlns:r="urn:r" xmlns:h="${HEAD}" xmlns:d="${PACS}"><h:AppHdr><h:BizMsgIdr>M1</h:BizMsgIdr><h:Sgntr></h:Sgntr></h:AppHdr>\n<d:Document><d:Amt Ccy="EUR">1.00</d:Amt></d:Document></r:RequestPayload>`
+    }
+};
 
 // Less common forms of signatures: without a URI in the Reference, with an ECDSAKeyValue, or with parameters of RSA-PSS.
 export const variants = Object.entries(JSON.parse(fixture("variants.json")) as Record<string, { publicKey: string; signed: string }>).map(

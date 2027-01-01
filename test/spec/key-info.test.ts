@@ -18,7 +18,8 @@ import {
     signerPem,
     trusted,
     verify,
-    withoutKeyInfo
+    withoutKeyInfo,
+    idAttributes
 } from "../support/helpers.ts";
 import { checkBoth, trusts, UNTRUSTED } from "../support/issuing.ts";
 import { otherCertificate, rsaKeyValue, signedWithKeyInfo, signWithKeyInfo, x509Data } from "../support/key-info.ts";
@@ -105,7 +106,7 @@ describe("KeyValue (4.5.2)", () => {
     test("reads an ECDSAKeyValue with coordinates in base64, but not that of RFC 4050", () => {
         const { signed, publicKey } = variant("p256");
         const change = (from: string | RegExp, to: string) =>
-            verify(replace(signed, from, to), { trustedKeys: [publicKey] }, { allowMissingUri: true });
+            verify(replace(signed, from, to), { trustedKeys: [publicKey] }, { references: [{ uri: null, target: "root" }] });
         for (const [from, to, message] of [
             [/<ecdsa:X>[^<]*<\/ecdsa:X>/, '<ecdsa:X Value="12"/>', /of RFC 4050, with decimal numbers, is not supported/],
             ["1.2.840.10045.3.1.7", "1.3.132.0.10", /Unsupported curve in DomainParameters: urn:oid:1\.3\.132\.0\.10/],
@@ -127,7 +128,7 @@ describe("X509Data (4.5.4)", () => {
     /** Whatever the option `key` accepts, the results in Node.js and in browsers have to name the certificate of the signer. */
     async function assertNamesSigner(signed: string): Promise<void> {
         for (const key of [trusts(caCertificate), trusts(signerCertificate), anyCertificate]) {
-            const [result, inBrowser] = [verifyXml(signed, { key }), await web.verifyXml(signed, { key })];
+            const [result, inBrowser] = [verifyXml(signed, { key, idAttributes }), await web.verifyXml(signed, { key, idAttributes })];
             assert.ok(result.valid && inBrowser.valid);
             const certificate = result.certificate ?? result.unverifiedCertificate;
             assert.equal(certificate?.fingerprint256, signerCertificate.fingerprint256);
@@ -233,7 +234,7 @@ describe("X509Data next to a KeyValue", () => {
 
     test("uses the KeyValue in browsers if Web Crypto can't use the key of the certificate", async () => {
         const k1 = createCertificate({ publicKey: generateKeyPairSync("ec", { namedCurve: "secp256k1" }).publicKey });
-        const signed = signWithKeyInfo({ privateKey: signerKey }, { keyValue: true, certificates: [k1] });
+        const signed = signWithKeyInfo({ privateKey: signerKey }, { keyValue: true, xml: x509Data(k1) });
         await checkBoth([["secp256k1", signed, { trustedKeys: [signerPem] }, /^SIGNATURE_MISMATCH: /, {}, "valid"]]);
     });
 });
@@ -249,23 +250,23 @@ describe("no key that can be used", () => {
         assert.deepEqual(await outcomes(signed, known), Array(3).fill(["r"]));
     });
 
-    // RetrievalMethod (4.5.3), X509Digest (4.5.4), DEREncodedKeyValue (4.5.9) and KeyInfoReference (4.5.10)
+    // RetrievalMethod (4.5.3), DEREncodedKeyValue (4.5.9) and KeyInfoReference (4.5.10)
     test("names what a KeyInfo has instead of a key if that isn't supported", async () => {
         const dsig11 = `xmlns:d="${NAMESPACES.dsig11}"`;
-        const digest = `<X509Data><d:X509Digest ${dsig11} Algorithm="a">AAAA</d:X509Digest></X509Data>`;
-        const issuerSerial = "<X509IssuerSerial><X509IssuerName>CN=x</X509IssuerName><X509SerialNumber>1</X509SerialNumber></X509IssuerSerial>";
         const only = (names: string) => `, only ${names}, which this library doesn't support`;
         for (const [xml, unsupported] of [
             ['<RetrievalMethod URI="#a"><Transforms/></RetrievalMethod>', only("RetrievalMethod")],
             [`<KeyName>a</KeyName><d:KeyInfoReference ${dsig11} URI="#a"/>`, only("KeyInfoReference")],
             [`<d:DEREncodedKeyValue ${dsig11}>AAAA</d:DEREncodedKeyValue>`, only("DEREncodedKeyValue")],
-            [digest, only("X509Digest")],
-            [`<RetrievalMethod URI="#a"/><RetrievalMethod/>${digest}`, only("RetrievalMethod and X509Digest")],
+            ['<RetrievalMethod URI="#a"/><RetrievalMethod/><d:KeyInfoReference xmlns:d="urn:other"/>', only("RetrievalMethod")],
+            [
+                `<d:DEREncodedKeyValue ${dsig11}>AAAA</d:DEREncodedKeyValue><RetrievalMethod URI="#a"/>`,
+                only("RetrievalMethod and DEREncodedKeyValue")
+            ],
             ['<x:RetrievalMethod xmlns:x="urn:other" URI="#a"/>', ""],
-            // these only say which key it is
+            // these only say which key it is. The others that do are in features/identified-certificates.
             ["<KeyName>a</KeyName>", ""],
-            [`<X509Data>${issuerSerial}</X509Data>`, ""],
-            ["<X509Data><X509SKI>AAAA</X509SKI></X509Data>", ""],
+            ["<X509Data><X509SubjectName>CN=signer</X509SubjectName></X509Data>", ""],
             // not where it belongs
             [`<X509Data>${x509Data(signerCertificate)}</X509Data>`, ""]
         ]) {

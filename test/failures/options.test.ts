@@ -29,7 +29,8 @@ import {
     signerCertificate,
     signerKey as privateKey,
     signerPem,
-    streamOf
+    streamOf,
+    idAttributes
 } from "../support/helpers.ts";
 
 const key = { publicKey: signerPem };
@@ -131,8 +132,8 @@ describe("unknown options", () => {
                 );
             }
             assert.throws(() => new AnyVerifier({ key, signature: { index: 0 } } as never), /^TypeError: The option signature is for one document/);
-            const signer = new AnySigner({ privateKey });
-            const verifier = new AnyVerifier({ key });
+            const signer = new AnySigner({ privateKey, idAttributes });
+            const verifier = new AnyVerifier({ key, idAttributes });
             const sign = async (options: object) => signer.signXml("<r/>", { references, ...options } as never);
             const verify = async (options: object) => verifier.verifyXml(signed, options as never);
             for (const [name, value] of Object.entries({
@@ -167,13 +168,13 @@ describe("unknown options", () => {
                 return { publicKey: this.keys.get("RSA")! };
             }
         }
-        assert.ok(verifyXml(signed, { key: new KeyStore() }).valid);
-        assert.ok((await web.verifyXml(signed, { key: new KeyStore() })).valid);
+        assert.ok(verifyXml(signed, { key: new KeyStore(), idAttributes }).valid);
+        assert.ok((await web.verifyXml(signed, { key: new KeyStore(), idAttributes })).valid);
         // of another realm, where Object.prototype is another one
-        const foreign = runInNewContext("({ key, allowSHA1: true })", { key }) as VerifyOptions;
+        const foreign = runInNewContext("({ key, allowSHA1: true })", { key, idAttributes }) as VerifyOptions;
         assert.throws(() => verifyXml(signed, foreign), /Unknown option allowSHA1/);
         assert.throws(
-            () => verifyXml(signed, Object.assign(Object.create(null) as VerifyOptions, { key, allowSHA1: true })),
+            () => verifyXml(signed, Object.assign(Object.create(null) as VerifyOptions, { key, allowSHA1: true, idAttributes })),
             /Unknown option allowSHA1/
         );
     });
@@ -192,7 +193,7 @@ describe("values of the wrong type", () => {
     test("says which option for signing has the wrong type", async () => {
         const [reference] = references;
         const { transforms } = reference;
-        const target = 'references[0].target has to be one of "document", "root", an object with id or localName';
+        const target = 'references[0].target has to be one of "document", "root", an object with id or localName or path';
         for (const [options, message] of [
             [{ references: reference }, "references has to be an array"],
             [{ references: [{ transforms }] }, "The option references[0].target is missing"],
@@ -212,6 +213,11 @@ describe("values of the wrong type", () => {
             [{ objects: "<o/>" }, "objects has to be an array"],
             [{ objects: [{ id: "o" }] }, "The option objects[0].xml is missing"],
             [{ keyInfo: { certificates: signerPem } }, "keyInfo.certificates has to be an array"],
+            [{ keyInfo: { x509Data: "issuerSerial" } }, "keyInfo.x509Data has to be an array"],
+            [
+                { keyInfo: { certificates: [signerPem], x509Data: ["certificate", "issuerSerials"] } },
+                'keyInfo.x509Data[1] has to be "certificate", "issuerSerial", "subjectKeyId" or "subjectName"'
+            ],
             ...[null, "", "a:b", "xmldsig"].map(
                 prefix => [{ prefix }, "prefix has to be a namespace prefix: an XML name without a colon that doesn't start with xml"] as const
             )
@@ -221,7 +227,7 @@ describe("values of the wrong type", () => {
     });
 
     test("says which option for verifying has the wrong type", async () => {
-        const signature = 'signature has to be one of "only", "first", an object with id or index';
+        const signature = 'signature has to be one of "only", an object with id or index';
         for (const [options, message] of [
             [{ key: { trustedCertificates: signerPem } }, "key.trustedCertificates has to be an array"],
             [{ idAttributes: "Id" }, "idAttributes has to be an array"],
@@ -230,6 +236,18 @@ describe("values of the wrong type", () => {
             [{ signature: null }, signature],
             [{ signature: {} }, signature],
             ...["0", -1, 0.5, NaN].map(index => [{ signature: { index } }, "signature.index has to be a whole number, from 0"] as const),
+            [{ references: {} }, "references has to be an array"],
+            [{ references: [{ target: "root" }] }, "The option references[0].uri is missing"],
+            [{ references: [{ uri: null }] }, "The option references[0].target is missing"],
+            ...["#a", "a", 0, false].map(
+                uri => [{ references: [{ uri, target: "root" }] }, 'references[0].uri has to be "" for an empty one, or null for none'] as const
+            ),
+            [{ references: [{ uri: "", target: "root", type: "a" }] }, "Unknown option references[0].type: there are only uri, target"],
+            [
+                { references: [{ uri: null, target: { localName: "a" } }] },
+                "references[0].target.namespaceUri has to be the URI of a namespace, null for none, or ANY_NAMESPACE"
+            ],
+            [{ references: Array(2).fill({ uri: "", target: "root" }) }, "references can only have one for each uri"],
             [{ externalContent: { a: Buffer.from("a") } }, "externalContent has to be a Map with the content for each URI"],
             [{ externalContent: new Map([["a", "a"]]) }, 'externalContent.get("a") has to be a Uint8Array'],
             ...["", "#a", "a#b", 1].map(
@@ -249,21 +267,21 @@ describe("values of the wrong type", () => {
         const trust = { trustedCertificates: [signerPem] };
         for (const value of ["false", "true", "", 0, 1, null, {}]) {
             const message = (name: string) => new TypeError(`${name} has to be true or false`);
-            for (const name of ["allowSha1", "allowSha1Certificates", "allowRsa1024", "allowDtd", "allowXPath", "allowMissingUri"]) {
-                await failsToVerify({ key: trust, [name]: value }, message(name));
+            for (const name of ["allowSha1", "allowSha1Certificates", "allowRsa1024", "allowDtd", "allowXPath"]) {
+                await failsToVerify({ key: trust, [name]: value, idAttributes }, message(name));
             }
             for (const [name, wrongKey] of [
                 ["key.checkValidity", { ...trust, checkValidity: value }],
                 ["key.acceptAnyCertificate", { acceptAnyCertificate: value }]
             ] as const) {
-                await failsToVerify({ key: wrongKey }, message(name));
-                assert.throws(() => verifyXml(signed, { key: { findKey: () => wrongKey as never } }), message(name));
+                await failsToVerify({ key: wrongKey, idAttributes }, message(name));
+                assert.throws(() => verifyXml(signed, { key: { findKey: () => wrongKey as never }, idAttributes }), message(name));
             }
-            await failsToSign({ privateKey, references, allowDtd: value }, message("allowDtd"));
-            await failsToSign({ privateKey, references, keyInfo: { keyValue: value } }, message("keyInfo.keyValue"));
+            await failsToSign({ privateKey, references, allowDtd: value, idAttributes }, message("allowDtd"));
+            await failsToSign({ privateKey, references, keyInfo: { keyValue: value }, idAttributes }, message("keyInfo.keyValue"));
             await failsToRead({ allowDtd: value }, message("allowDtd"));
         }
-        assert.ok(verifyXml(signed, { key: { ...trust, checkValidity: undefined }, allowSha1: undefined, allowDtd: false }).valid);
+        assert.ok(verifyXml(signed, { key: { ...trust, checkValidity: undefined }, allowSha1: undefined, allowDtd: false, idAttributes }).valid);
     });
 });
 

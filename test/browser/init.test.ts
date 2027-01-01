@@ -63,7 +63,7 @@ describe("init", () => {
         });
         const missing = new URL("./missing.wasm", wasm);
         await assert.rejects(init(missing), /404/);
-        const options = { secret, references: [{ target: "root" as const, transforms: [TRANSFORM.ENVELOPED_SIGNATURE] }] };
+        const options = { secret, references: [{ target: "document" as const, transforms: [TRANSFORM.ENVELOPED_SIGNATURE] }] };
         const documents = await Promise.all(["<one/>", "<two/>"].map(xml => signXml(xml, options)));
         for (const xml of documents) {
             assert.ok((await verifyXml(xml, { key: { secret } })).valid);

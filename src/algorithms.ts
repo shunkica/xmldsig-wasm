@@ -82,8 +82,11 @@ export function rejectSha1(algorithm: string): void {
     }
 }
 
+/** Undefined if the algorithm isn't supported. */
+export const findDigestName = (algorithm: string): string | undefined => DIGESTS.get(algorithm);
+
 export function digestName(algorithm: string): string {
-    const name = DIGESTS.get(algorithm);
+    const name = findDigestName(algorithm);
     if (!name) {
         throw new XmlSignatureError(`Unsupported digest algorithm: ${algorithm}`);
     }

@@ -9,7 +9,7 @@ import { handMade } from "./by-hand.ts";
 import { createCertificate } from "./certificate.ts";
 import { resultsOf } from "./everywhere.ts";
 import type { AnyResult } from "./everywhere.ts";
-import { enveloped, fixture, signerCertificate } from "./helpers.ts";
+import { enveloped, fixture, idAttributes, signerCertificate } from "./helpers.ts";
 
 const { publicKey } = signerCertificate;
 
@@ -24,6 +24,9 @@ export const ec = keyPair(createPrivateKey(fixture("ec.key.pem")));
 export const CA = { subject: "CA", issuer: "CA", isCa: true };
 
 export const issued = { publicKey, subject: "signer", issuer: "CA" };
+
+/** With the serial number 5, whose length has a zero at the beginning. That isn't DER, and only OpenSSL reads it. */
+export const lenient = createCertificate({ ...issued, changeFields: fields => fields.with(1, Buffer.of(0x02, 0x82, 0, 1, 5)) });
 
 type Details = Partial<Parameters<typeof createCertificate>[0]>;
 
@@ -68,9 +71,9 @@ export type Case = [
 export async function checkBoth(cases: Case[]): Promise<void> {
     for (const [name, xml, key, inNode, options, inBrowsers = inNode] of cases) {
         const problems = {
-            "Node.js": problemOf(xml, { key, ...options }),
-            "Node.js, asynchronously": problemIn(await verifyXmlAsync(xml, { key, ...options })),
-            "browsers": problemIn(await web.verifyXml(xml, { key, ...options } as web.VerifyOptions))
+            "Node.js": problemOf(xml, { key, idAttributes, ...options }),
+            "Node.js, asynchronously": problemIn(await verifyXmlAsync(xml, { key, idAttributes, ...options })),
+            "browsers": problemIn(await web.verifyXml(xml, { key, idAttributes, ...options } as web.VerifyOptions))
         };
         for (const [where, problem] of Object.entries(problems)) {
             const expected = where === "browsers" ? inBrowsers : inNode;
@@ -82,7 +85,7 @@ export async function checkBoth(cases: Case[]): Promise<void> {
 
 /** What `read` makes of the result of each way to verify, also if a function finds the key. All of them have to give the same. */
 async function sameOf(xml: string, key: KnownKey, read: (result: AnyResult) => string | undefined): Promise<string | undefined> {
-    const results = [...(await resultsOf(xml, { key })), ...(await resultsOf(xml, { key: { findKey: () => key } }))];
+    const results = [...(await resultsOf(xml, { key, idAttributes })), ...(await resultsOf(xml, { key: { findKey: () => key }, idAttributes }))];
     const [first, ...others] = results.map(read);
     assert.deepEqual(others, Array(others.length).fill(first));
     return first;

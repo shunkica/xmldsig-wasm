@@ -2,20 +2,20 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { DIGEST, NAMESPACES, requireSigned, SIGNATURE, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
+import { ANY_NAMESPACE, DIGEST, NAMESPACES, requireSigned, SIGNATURE, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
 import type { ExpectedElement, ReferenceOptions, SignOptions, VerifyOptions } from "../../src/index.ts";
 import { hmacKey, signatureWith } from "../support/by-hand.ts";
 import { pool, resultsOf } from "../support/everywhere.ts";
-import { ENVELOPED_SIGNATURE, EXCLUSIVE_C14N, readAll, signerKey, signerPem, SOAP, soapOptions, streamOf } from "../support/helpers.ts";
+import { ENVELOPED_SIGNATURE, EXCLUSIVE_C14N, readAll, signerKey, signerPem, SOAP, soapOptions, streamOf, idAttributes } from "../support/helpers.ts";
 
 const key = { publicKey: signerPem };
 const INVOICE = { localName: "invoice", namespaceUri: "urn:i" };
 const transforms = [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N];
 
 const sign = (xml: string, options: Partial<SignOptions> = {}) =>
-    signXml(xml, { privateKey: signerKey, references: [{ target: "document", transforms }], ...options });
+    signXml(xml, { privateKey: signerKey, references: [{ target: "document", transforms }], idAttributes, ...options });
 
-const verify = (xml: string, options: Partial<VerifyOptions> = {}) => verifyXml(xml, { key, ...options });
+const verify = (xml: string, options: Partial<VerifyOptions> = {}) => verifyXml(xml, { key, idAttributes, ...options });
 
 /** Signs only this element. */
 const only = (target: ReferenceOptions["target"]): ReferenceOptions => ({ target, transforms: [EXCLUSIVE_C14N] });
@@ -29,7 +29,11 @@ describe("path and uri of a reference", () => {
             ["root", "#a"]
         ] as const) {
             const signed = sign('<invoice xmlns="urn:i" Id="a"><total/></invoice>', { references: [{ target, transforms }] });
-            for (const result of [verify(signed), await verifyXmlStream(streamOf(signed), { key }), await web.verifyXml(signed, { key })]) {
+            for (const result of [
+                verify(signed),
+                await verifyXmlStream(streamOf(signed), { key, idAttributes }),
+                await web.verifyXml(signed, { key, idAttributes })
+            ]) {
                 assert.ok(result.valid);
                 assert.deepEqual(result.references[0].path, [INVOICE]);
                 assert.equal(result.references[0].uri, uri);
@@ -73,11 +77,11 @@ describe("requireSigned", () => {
         const signed = sign(xml);
         const [invoice] = requireSigned(verify(signed), [INVOICE]);
         assert.equal(invoice.getSignedContent().toString(), xml);
-        const [fromPool] = requireSigned(await pool.verifyXml(signed, { key }), [INVOICE]);
+        const [fromPool] = requireSigned(await pool.verifyXml(signed, { key, idAttributes }), [INVOICE]);
         assert.equal((await fromPool.getSignedContent()).toString(), xml);
-        const [streamed] = requireSigned(await verifyXmlStream(streamOf(signed), { key }), [INVOICE]);
+        const [streamed] = requireSigned(await verifyXmlStream(streamOf(signed), { key, idAttributes }), [INVOICE]);
         assert.equal(await readAll(streamed.getSignedContent()), xml);
-        const [fromWeb] = web.requireSigned(await web.verifyXml(signed, { key }), [INVOICE]);
+        const [fromWeb] = web.requireSigned(await web.verifyXml(signed, { key, idAttributes }), [INVOICE]);
         assert.equal(new TextDecoder().decode(await fromWeb.getSignedContent()), xml);
 
         const [withoutNamespace] = requireSigned(verify(sign("<r/>")), [{ localName: "r", namespaceUri: null }]);
@@ -103,7 +107,7 @@ describe("requireSigned", () => {
             [sign('<invoice xmlns="urn:other"/>'), /covers: \{urn:other\}invoice$/],
             // it is in what is signed, and it is there without being signed
             [sign('<r><invoice xmlns="urn:i"/></r>'), /covers: r$/],
-            [sign('<r><invoice xmlns="urn:i"/><a/></r>', { references: [only({ localName: "a" })] }), /covers: a$/],
+            [sign('<r><invoice xmlns="urn:i"/><a/></r>', { references: [only({ localName: "a", namespaceUri: null })] }), /covers: a$/],
             [sign(twice, { references: [only({ id: "a" }), only({ id: "b" })] }), /an element \{urn:i\}invoice, not 2/],
             // both sign the same element, but the result only has names
             [
@@ -154,10 +158,19 @@ describe("requireSigned", () => {
             ),
             [[INVOICE, null], /^elements\[1\] has to be an object with localName, namespaceUri, mayOmit$/],
             [[{ namespaceUri: null }], /^The option elements\[0\]\.localName is missing$/],
-            [[{ localName: "invoice" }], /^elements\[0\] needs a namespaceUri, which is null for no namespace$/],
+            [[{ localName: "invoice" }], /^elements\[0\]\.namespaceUri has to be the URI of a namespace, or null for none$/],
+            // what somebody in another namespace signed isn't what is required
+            [[{ ...INVOICE, namespaceUri: ANY_NAMESPACE }], /^elements\[0\]\.namespaceUri has to be the URI of a namespace, or null for none$/],
+            [
+                [{ ...INVOICE, mayOmit: [{ localName: "note", namespaceUri: ANY_NAMESPACE }] }],
+                /^elements\[0\]\.mayOmit\[0\]\.namespaceUri has to be /
+            ],
             [[{ ...INVOICE, localName: 1 }], /^elements\[0\]\.localName has to be a string$/],
             [[{ ...INVOICE, mayOmit }], /^elements\[0\]\.mayOmit has to be an array$/],
-            [[{ ...INVOICE, mayOmit: [{ localName: "note" }] }], /^elements\[0\]\.mayOmit\[0\] needs a namespaceUri, which is null for /],
+            [
+                [{ ...INVOICE, mayOmit: [{ localName: "note" }] }],
+                /^elements\[0\]\.mayOmit\[0\]\.namespaceUri has to be the URI of a namespace, or null for none$/
+            ],
             // without an error, nobody would know why nothing may be left out
             [[{ ...INVOICE, mayOmmit: [mayOmit] }], /^Unknown option elements\[0\]\.mayOmmit: there are only localName, namespaceUri, mayOmit$/],
             [[{ ...INVOICE, mayOmit: [{ ...mayOmit, prefix: "n" }] }], /^Unknown option elements\[0\]\.mayOmit\[0\]\.prefix: there are only /]

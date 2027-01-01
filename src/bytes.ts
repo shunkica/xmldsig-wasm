@@ -23,6 +23,12 @@ export function concat(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 export const equalBytes = (bytes: Uint8Array, others: Uint8Array): boolean =>
     bytes.length === others.length && bytes.every((byte, i) => byte === others[i]);
 
+/** A number without the zeros at the start. Keeps one for the number 0. */
+export function withoutZeros(number: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+    const start = number.findIndex(byte => byte !== 0);
+    return number.subarray(start === -1 ? number.length - 1 : start);
+}
+
 export const hex = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 
 export function base64(bytes: Uint8Array): string {

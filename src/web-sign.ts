@@ -1,15 +1,29 @@
 import { base64 } from "./bytes.ts";
 import { XmlSignatureError } from "./errors.ts";
 import { checkSigningKey, signExternally } from "./external-key.ts";
-import { SignatureBuilder } from "./sign.ts";
+import { rsaKeyIn } from "./key-value.ts";
+import { certificatesOfKey, SignatureBuilder } from "./sign.ts";
 import type { PreparedSignature, SignatureOptions, SigningOptions } from "./sign.ts";
-import { signatureOptions, signerOptions, snapshotDocument, splitSignOptions, useOption } from "./snapshot.ts";
+import { signatureOptions, signerOptions, snapshotDocument, splitSignOptions, useEach, useOption } from "./snapshot.ts";
 import { SIGNATURE } from "./uris.ts";
 import { certificates, publicKeyBytes } from "./web-certificates.ts";
-import type { CertificateInput } from "./web-certificates.ts";
-import { checkKey, coordinateSize, defaultAlgorithm, derBytes, digestAll, importAsymmetric, operation, secretKey, webHashes } from "./web-crypto.ts";
+import type { CertificateInput, WebCertificate } from "./web-certificates.ts";
+import {
+    checkKey,
+    coordinateSize,
+    defaultAlgorithm,
+    derBytes,
+    digestAll,
+    importAsymmetric,
+    importedKey,
+    operation,
+    secretKey,
+    verifyValue,
+    webHashes
+} from "./web-crypto.ts";
 import type { SecretInput, SigningKey, WebHash } from "./web-crypto.ts";
 import { init } from "./web-parser.ts";
+import { isPssKeyFor } from "./x509.ts";
 
 /** Options of a `Signer`, for all documents. */
 export type SignerOptions = SigningKey & SigningOptions<CertificateInput>;
@@ -75,21 +89,56 @@ async function setup(
     options: SigningOptions<unknown>,
     loadKey: () => Promise<CryptoKey>,
     external: ReturnType<typeof externalKey>,
-    certificates: string[]
+    certificates: readonly WebCertificate[]
 ) {
     const key = await loadKey();
     const uri = options.signatureAlgorithm ?? defaultAlgorithm(key);
     const algorithm = operation(uri, key, true);
     const keyValue = options.keyInfo?.keyValue ? await crypto.subtle.exportKey("jwk", key) : undefined;
-    const builder = new SignatureBuilder(options, uri, certificates, keyValue);
+    const builder = new SignatureBuilder(
+        options,
+        uri,
+        certificates.map(({ raw }) => raw),
+        keyValue
+    );
+    // the key may not be extractable, so only a signature shows whether one of them belongs to it
+    const { candidates, problem } = certificatesOfKey(certificates, options.keyInfo?.x509Data);
+    let unchecked = key.type === "secret" ? [] : candidates;
     async function sign<Result>({ hashes, signedInfo }: PreparedSignature<WebHash, Result>): Promise<Result> {
         const { data, insert } = signedInfo((await digestAll(hashes)).map(base64));
         const value = external
             ? await signExternally(external, uri, data, coordinateSize(key), value => crypto.subtle.verify(algorithm, key, value, data))
             : new Uint8Array(await crypto.subtle.sign(algorithm, key, data));
+        if (unchecked.length > 0 && !(await hasSigner(unchecked, uri, data, value))) {
+            throw new XmlSignatureError(problem);
+        }
+        unchecked = [];
         return insert(base64(value));
     }
     return { builder, sign };
+}
+
+/** Whether the key of one of the certificates verifies a signature. */
+async function hasSigner(
+    certificates: readonly WebCertificate[],
+    algorithm: string,
+    data: Uint8Array<ArrayBuffer>,
+    value: Uint8Array<ArrayBuffer>
+): Promise<boolean> {
+    for (const { key, spki } of certificates) {
+        let usable: CryptoKey | undefined;
+        try {
+            // Web Crypto doesn't take a key that is only for RSASSA-PSS, but other verifiers do
+            usable = await (isPssKeyFor(algorithm, spki) ? importedKey(rsaKeyIn(spki)) : key).get(algorithm);
+        } catch {
+            // Web Crypto has read the key that signs
+            continue;
+        }
+        if (usable && (await verifyValue({ algorithm }, usable, data, value))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** Signs any number of documents, also concurrently, with the same key, which is only imported once. */
@@ -97,18 +146,16 @@ export class Signer {
     private readonly prepare: () => ReturnType<typeof setup>;
     private ready?: ReturnType<typeof setup>;
 
-    /** Copies the options. Some unusable keys are only an error with the first document, because that imports them. */
+    /**
+     * Copies the options. Some unusable keys, and certificates that don't belong to the key, are only an error with the first document, because
+     * that imports them.
+     */
     constructor(given: SignerOptions) {
         const options = signerOptions(given, "");
         const loadKey = signingKey(options);
         const external = externalKey(options);
-        const encoded = (options.keyInfo?.certificates ?? [])
-            .flatMap((input, i) => useOption(`keyInfo.certificates[${i}]`, input, certificates))
-            .map(({ raw }) => base64(raw));
-        const { signatureAlgorithm, signedInfo, prefix, idAttributes, allowDtd, limits, keyInfo } = options;
-        const settings = { signatureAlgorithm, signedInfo, prefix, idAttributes, allowDtd, limits };
-        const withKeyInfo = { ...settings, keyInfo: keyInfo && { keyValue: keyInfo.keyValue } };
-        this.prepare = () => setup(withKeyInfo satisfies Record<keyof SigningOptions<unknown>, unknown>, loadKey, external, encoded);
+        const ofKeyInfo = useEach("keyInfo.certificates", options.keyInfo?.certificates, certificates);
+        this.prepare = () => setup(options, loadKey, external, ofKeyInfo);
     }
 
     /** See the function `signXml`. */

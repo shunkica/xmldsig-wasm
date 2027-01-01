@@ -5,6 +5,7 @@ import { canonicalizeXml, NAMESPACES, signXml, verifyXml } from "../../src/index
 import type { SignOptions } from "../../src/index.ts";
 import { EXCLUSIVE_C14N, fixture, outcome, replace, trusted, UBL, verify, withoutSignature, xadesOptions } from "../support/helpers.ts";
 
+const XADES = "http://uri.etsi.org/01903/v1.3.2#";
 const CII = `<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100"><rsm:ExchangedDocument><ram:ID>1-1-1</ram:ID></rsm:ExchangedDocument></rsm:CrossIndustryInvoice>`;
 
 describe("signing", () => {
@@ -64,7 +65,7 @@ describe("adding to a signature (levels T and above)", () => {
             prefix: "ds",
             id: "SIG_2",
             references: [{ target: { id: VALUE_ID }, type: "http://uri.etsi.org/01903#CountersignedSignature", transforms: [EXCLUSIVE_C14N] }],
-            location: { element: { localName: "CounterSignature" }, position: "append" }
+            location: { element: { localName: "CounterSignature", namespaceUri: XADES }, position: "append" }
         });
         const other = { publicKey: fixture("other.crt.pem") };
         assert.deepEqual(verify(countersigned, other, { signature: { id: "SIG_2" } }), [

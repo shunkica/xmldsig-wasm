@@ -3,8 +3,8 @@ import { toError, XmlSignatureError } from "./errors.ts";
 import type { Limits } from "./limits.ts";
 import type { ListOptions } from "./list.ts";
 import { isNcName } from "./names.ts";
-import { checkIdAttribute, isExternal } from "./select.ts";
-import type { ElementSelector, IdAttribute } from "./select.ts";
+import { ANY_NAMESPACE, checkIdAttribute, isExternal } from "./select.ts";
+import type { ElementSelector, ElementStep, IdAttribute, ReferenceTarget } from "./select.ts";
 import type { ObjectOptions, ReferenceOptions, SignatureOptions, SigningOptions, XPathTransform } from "./sign.ts";
 import type { SignatureSelector } from "./signature.ts";
 import type { ElementName, ExpectedElement } from "./signed.ts";
@@ -65,6 +65,10 @@ export function useOption<Value, Result>(name: string, value: Value, use: (value
     }
 }
 
+/** The same for each item of a list, which can give several. */
+export const useEach = <Value, Result>(name: string, values: readonly Value[] | undefined, use: (value: Value) => Result[]): Result[] =>
+    (values ?? []).flatMap((value, i) => useOption(`${name}[${i}]`, value, use));
+
 const text: Read = (value, name) => {
     if (typeof value !== "string") {
         throw wrong(name, "a string");
@@ -109,13 +113,14 @@ export const method: Read = (value, name, owner) => {
     return value.bind(owner) as typeof value;
 };
 
+/** @param readFirst for the first item, if that is read in another way */
 export const listOf =
-    (read: Read): Read =>
+    (read: Read, readFirst = read): Read =>
     (value, name) => {
         if (!Array.isArray(value)) {
             throw wrong(name, "an array");
         }
-        return value.map((item, i) => read(item as unknown, `${name}[${i}]`)) as typeof value;
+        return value.map((item, i) => (i === 0 ? readFirst : read)(item as unknown, `${name}[${i}]`)) as typeof value;
     };
 
 /** For each option that belongs somewhere else, the end of an error that says where. */
@@ -182,11 +187,45 @@ function choice(strings: readonly string[], table: Readonly<Record<string, Read>
     };
 }
 
-const textOrNull: Read = (value, name) => (value === null ? value : text(value, name));
+/** What a `namespaceUri` can be. It is never left out, because any other element or attribute with the name would do then. */
+const namespace =
+    (expected: string, acceptsAny: boolean): Read =>
+    (value, name) => {
+        if (value === null || (typeof value === "string" && value !== "")) {
+            return value;
+        }
+        if (acceptsAny && typeof value === "object" && (value as { any?: unknown }).any === true && Object.keys(value as object).length === 1) {
+            return ANY_NAMESPACE as unknown as typeof value;
+        }
+        throw wrong(name, expected);
+    };
 
-const ELEMENT_SELECTOR = { id: text, localName: text, namespaceUri: textOrNull } satisfies Table<ElementSelector>;
-const elementSelector = choice(["root"], ELEMENT_SELECTOR, ["id", "localName"]);
-const target = choice(["document", "root"], ELEMENT_SELECTOR, ["id", "localName"]);
+/** For what the caller looks for in a document. */
+const anyNamespace = namespace("the URI of a namespace, null for none, or ANY_NAMESPACE", true);
+/** For what a signature has to cover, which another namespace would make something else. */
+const oneNamespace = namespace("the URI of a namespace, or null for none", false);
+
+/** Reads what has a `localName` and a `namespaceUri`. */
+const named =
+    (read: Read, readNamespace: Read): Read =>
+    (value, name) => {
+        const copy = read(value, name);
+        if (typeof copy !== "object") {
+            return copy;
+        }
+        const { localName, namespaceUri } = copy as Partial<ElementName>;
+        if (localName !== undefined) {
+            return { ...copy, namespaceUri: readNamespace(namespaceUri, `${name}.namespaceUri`) };
+        }
+        const other = ["namespaceUri", "index"].find(option => Object.hasOwn(copy as object, option));
+        if (other !== undefined) {
+            throw new TypeError(`${name}.${other} is only for a localName`);
+        }
+        return copy;
+    };
+
+/** Left to `named`, which also notices a missing one. */
+const unread: Read = value => value;
 
 const index: Read = (value, name) => {
     if (!Number.isInteger(value) || (value as number) < 0) {
@@ -195,9 +234,39 @@ const index: Read = (value, name) => {
     return value;
 };
 
-const signatureSelector = choice(["only", "first"], { id: text, index } satisfies Table<SignatureSelector>, ["id", "index"]);
+const ELEMENT_STEP = { localName: text, namespaceUri: unread, index } satisfies Table<ElementStep>;
+const firstStep = named(choice(["document"], { id: text, ...ELEMENT_STEP }, ["id", "localName"]), anyNamespace);
+const nextStep = named(object(ELEMENT_STEP, ["localName"], { id: "is only for the first step of a path" }), anyNamespace);
 
-const readIdAttribute = object({ localName: text, namespaceUri: textOrNull, prefix: text } satisfies Table<IdAttribute>, ["localName"]);
+const path: Read = (value, name) => {
+    const steps = listOf(nextStep, firstStep)(value as unknown[], name);
+    if (steps.length === 0 || (steps.length === 1 && steps[0] === "document")) {
+        throw wrong(name, "an array with the steps to an element");
+    }
+    return steps as typeof value;
+};
+
+const ELEMENT_SELECTOR = { id: text, localName: text, namespaceUri: unread, path } satisfies Table<ElementSelector>;
+
+function selector(...strings: string[]): Read {
+    const read = named(choice(strings, ELEMENT_SELECTOR, ["id", "localName", "path"]), anyNamespace);
+    return (value, name) => {
+        const copy = read(value, name) as ElementSelector;
+        // a path with one step is the same as that step, unless it has an index
+        const isStep = typeof copy === "object" && "path" in copy && copy.path.length === 1 && !Object.hasOwn(copy.path[0] as object, "index");
+        return (isStep ? copy.path[0] : copy) as typeof value;
+    };
+}
+
+const elementSelector = selector("root");
+const target = selector("document", "root");
+
+const signatureSelector = choice(["only"], { id: text, index } satisfies Table<SignatureSelector>, ["id", "index"]);
+
+const readIdAttribute = named(
+    object({ localName: text, namespaceUri: unread, prefix: text } satisfies Table<IdAttribute>, ["localName"]),
+    anyNamespace
+);
 
 const idAttribute: Read = (value, name) => {
     const copy = typeof value === "string" ? value : readIdAttribute(value, name);
@@ -224,9 +293,17 @@ const readXPathTransform = object(
 
 const transform: Read = (value, name) => (typeof value === "string" ? value : readXPathTransform(value, name));
 
+const referenceUri: Read = (value, name) => {
+    if (value !== "" && value !== null) {
+        throw wrong(name, '"" for an empty one, or null for none');
+    }
+    return value;
+};
+
 const reference = object(
     {
         target,
+        uri: referenceUri,
         transforms: listOf(transform),
         digestAlgorithm: text,
         inclusiveNamespaces: listOf(text),
@@ -238,14 +315,25 @@ const reference = object(
 
 const readObjectOptions = object({ xml: text, id: text, mimeType: text, encoding: text } satisfies Table<ObjectOptions>, ["xml"]);
 
-const position: Read = (value, name) => {
-    if (!["append", "prepend", "before", "after"].includes(value as string)) {
-        throw wrong(name, '"append", "prepend", "before" or "after"');
-    }
-    return value;
-};
+function oneOf(...strings: string[]): Read {
+    const quoted = strings.map(string => `"${string}"`);
+    const expected = `${quoted.slice(0, -1).join(", ")} or ${quoted.at(-1)}`;
+    return (value, name) => {
+        if (!strings.includes(value as string)) {
+            throw wrong(name, expected);
+        }
+        return value;
+    };
+}
 
-const KEY_INFO_OF_SIGNER = { certificates: listOf(material("a certificate")), keyValue: flag } satisfies Table<SigningOptions<unknown>["keyInfo"]>;
+const position = oneOf("append", "prepend", "before", "after");
+const x509DataItem = oneOf("certificate", "issuerSerial", "subjectKeyId", "subjectName");
+
+const KEY_INFO_OF_SIGNER = {
+    certificates: listOf(material("a certificate")),
+    x509Data: listOf(x509DataItem),
+    keyValue: flag
+} satisfies Table<SigningOptions<unknown>["keyInfo"]>;
 const KEY_INFO_OF_SIGNATURE = { id: text, xml: text } satisfies Table<SignatureOptions["keyInfo"]>;
 
 const SIGNED_INFO = { canonicalizationAlgorithm: text, inclusiveNamespaces: listOf(text) } satisfies Table<SigningOptions<unknown>["signedInfo"]>;
@@ -329,8 +417,7 @@ const VERIFICATION_SETTINGS = {
     allowRsa1024: flag,
     allowDtd: flag,
     limits,
-    allowXPath: flag,
-    allowMissingUri: flag
+    allowXPath: flag
 } satisfies Table<VerificationSettings>;
 
 const externalContent: Read = (value, name) => {
@@ -349,7 +436,17 @@ const externalContent: Read = (value, name) => {
     return new Map(entries) as unknown as typeof value;
 };
 
-const VERIFICATION_OPTIONS = { signature: signatureSelector, externalContent } satisfies Table<VerificationOptions>;
+const referenceTarget = object({ uri: referenceUri, target } satisfies Table<ReferenceTarget>, ["uri", "target"]);
+
+const referenceTargets: Read = (value, name) => {
+    const targets = listOf(referenceTarget)(value as unknown as ReferenceTarget[], name);
+    if (new Set(targets.map(({ uri }) => uri)).size < targets.length) {
+        throw new TypeError(`${name} can only have one for each uri`);
+    }
+    return targets as unknown as typeof value;
+};
+
+const VERIFICATION_OPTIONS = { signature: signatureSelector, references: referenceTargets, externalContent } satisfies Table<VerificationOptions>;
 
 /** The options of a Verifier, except the key, which has rules of its own. */
 export const verifierOptions = object(
@@ -371,8 +468,9 @@ const optionsToSplit = object({ ...VERIFICATION_SETTINGS, ...VERIFICATION_OPTION
 export function splitVerifyOptions<OfVerifier extends VerificationSettings>(
     options: OfVerifier & VerificationOptions
 ): [OfVerifier, VerificationOptions] {
-    const { signature, externalContent, ...ofVerifier } = optionsToSplit(options, "");
-    return [ofVerifier as unknown as OfVerifier, { signature, externalContent }];
+    const { signature, references, externalContent, ...ofVerifier } = optionsToSplit(options, "");
+    const ofDocument = { signature, references, externalContent } satisfies Record<keyof VerificationOptions, unknown>;
+    return [ofVerifier as unknown as OfVerifier, ofDocument];
 }
 
 export const canonicalizeOptions = object(
@@ -390,19 +488,9 @@ export const canonicalizeOptions = object(
 export const listOptions = object({ allowDtd: flag, limits } satisfies Table<ListOptions>);
 
 /** @param table those of an `ElementName`, and maybe others */
-function elementName(table: Readonly<Record<string, Read>>): Read {
-    const readName = object(table, ["localName"]);
-    return (value, name) => {
-        const copy = readName(value, name);
-        // any other element with the name would do
-        if ((copy as Partial<ElementName>).namespaceUri === undefined) {
-            throw new TypeError(`${name} needs a namespaceUri, which is null for no namespace`);
-        }
-        return copy;
-    };
-}
+const elementName = (table: Readonly<Record<string, Read>>): Read => named(object(table, ["localName"]), oneNamespace);
 
-const ELEMENT_NAME = { localName: text, namespaceUri: textOrNull } satisfies Table<ElementName>;
+const ELEMENT_NAME = { localName: text, namespaceUri: unread } satisfies Table<ElementName>;
 
 /** What `requireSigned` takes. */
 export const expectedElements = listOf(elementName({ ...ELEMENT_NAME, mayOmit: listOf(elementName(ELEMENT_NAME)) } satisfies Table<ExpectedElement>));

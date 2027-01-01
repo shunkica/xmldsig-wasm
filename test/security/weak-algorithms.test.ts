@@ -18,7 +18,8 @@ import {
     signerCertificate,
     signerKey,
     trusted,
-    verify
+    verify,
+    idAttributes
 } from "../support/helpers.ts";
 import { checkBoth, signedWithSmallKey, trusts, UNTRUSTED } from "../support/issuing.ts";
 import type { Case } from "../support/issuing.ts";
@@ -106,7 +107,7 @@ describe("small RSA keys", () => {
 
 describe("types of keys", () => {
     test("only verifies with the type of key that the algorithm needs", () => {
-        const rsa = signXml("<r/>", { privateKey: signerKey, references });
+        const rsa = signXml("<r/>", { privateKey: signerKey, references, idAttributes });
         for (const [xml, key, message] of [
             [rsa, { secret }, /needs an RSA key, not secret/],
             [rsa, { publicKey: ecCertificate }, /needs an RSA key, not ec/],
@@ -117,7 +118,7 @@ describe("types of keys", () => {
     });
 
     test("doesn't use a public key as the secret of an HMAC", () => {
-        const forged = signXml("<r/>", { secret: Buffer.from(publicPem), references, keyInfo: { certificates: [signerCertificate] } });
+        const forged = signXml("<r/>", { secret: Buffer.from(publicPem), references, keyInfo: { certificates: [signerCertificate] }, idAttributes });
         for (const key of [
             { publicKey: signerCertificate },
             { publicKey: publicPem },

@@ -8,6 +8,7 @@ import type {
     CANONICALIZATION,
     CanonicalizationUri,
     CanonicalizeOptions,
+    IdAttribute,
     ReferenceOptions,
     SignOptions,
     VerifiedReference,
@@ -32,13 +33,23 @@ export const secret = Buffer.from("a secret for the tests");
 export const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("base64");
 
 export const { ENVELOPED_SIGNATURE, EXCLUSIVE_C14N } = TRANSFORM;
-export const trusted = { key: { trustedCertificates: [caCertificate] } };
+
+export const wsuId = { localName: "Id", namespaceUri: NAMESPACES.wsu, prefix: "wsu" };
+/** What holds the IDs in most documents of the tests. Signing adds the first one. */
+export const idAttributes: readonly IdAttribute[] = ["Id", wsuId, { localName: "id", namespaceUri: NAMESPACES.xml }];
+
+export const trusted = { key: { trustedCertificates: [caCertificate] }, idAttributes };
 
 /** The document element, with the signature in it. */
 export const rootReferences: ReferenceOptions[] = [{ target: "root", transforms: [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N] }];
-export const enveloped = { privateKey: signerKey, references: rootReferences, keyInfo: { certificates: [signerCertificate] } } satisfies SignOptions;
+export const enveloped = {
+    privateKey: signerKey,
+    references: rootReferences,
+    keyInfo: { certificates: [signerCertificate] },
+    idAttributes
+} satisfies SignOptions;
 
-export const withoutKeyInfo: SignOptions = { privateKey, references: rootReferences };
+export const withoutKeyInfo: SignOptions = { privateKey, references: rootReferences, idAttributes };
 
 export const namesOf = (path: { localName: string }[]): string => path.map(({ localName }) => localName).join("/");
 
@@ -54,7 +65,8 @@ export function referencesOf<Content>(result: VerifyResult<Content>): VerifiedRe
     return result.references;
 }
 
-export const verify = (xml: string, key: VerifyOptions["key"], options: Partial<VerifyOptions> = {}) => outcome(verifyXml(xml, { ...options, key }));
+export const verify = (xml: string, key: VerifyOptions["key"], options: Partial<VerifyOptions> = {}) =>
+    outcome(verifyXml(xml, { idAttributes, ...options, key }));
 
 /** Gives the bytes of a document in chunks of the given size. */
 export const streamOf = (xml: string | Uint8Array, size = 64 * 1024): XmlStream =>
@@ -81,7 +93,7 @@ export const xadesOptions: SignOptions = {
     privateKey: signerKey,
     prefix: "ds",
     id: "SIG_1",
-    idAttributes: [{ localName: "id", namespaceUri: NAMESPACES.xml }, "Id", "ID", "id"],
+    idAttributes: [{ localName: "id", namespaceUri: NAMESPACES.xml }, "Id"],
     references: [
         { target: "root", id: "REF_1", transforms: [ENVELOPED_SIGNATURE, EXCLUSIVE_C14N] },
         { target: { id: "SP_1" }, type: "http://uri.etsi.org/01903#SignedProperties", transforms: [EXCLUSIVE_C14N] }
@@ -93,6 +105,8 @@ export const xadesOptions: SignOptions = {
     location: { element: { localName: "SignatureInformation", namespaceUri: "urn:sac" }, position: "append" }
 };
 
+export const SOAP_ENVELOPE = "http://schemas.xmlsoap.org/soap/envelope/";
+
 /** A message for WS-Security. */
 export const SOAP = `<?xml version="1.0" encoding="utf-8"?><soapenv:Envelope xmlns:soapenc="http://schemas.xmlsoap.org/soap/encoding/" xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><soapenv:Header><wsse:Security xmlns:wsse="${NAMESPACES.wsse}" xmlns:wsu="${NAMESPACES.wsu}" soapenv:mustUnderstand="1"><wsse:BinarySecurityToken wsu:Id="X509-1">${signerCertificate.raw.toString("base64")}</wsse:BinarySecurityToken><wsu:Timestamp wsu:Id="TS-1"><wsu:Created>2026-01-01T00:00:00.000Z</wsu:Created></wsu:Timestamp></wsse:Security></soapenv:Header><soapenv:Body xmlns:wsu="${NAMESPACES.wsu}" wsu:Id="id-1"><m:Ack xmlns:m="urn:m">Pošiljka zaprimljena</m:Ack></soapenv:Body></soapenv:Envelope>`;
 
@@ -100,16 +114,21 @@ export const soapOptions: SignOptions = {
     privateKey: signerKey,
     prefix: "ds",
     id: "SIG-1",
+    idAttributes: [wsuId],
     signedInfo: { inclusiveNamespaces: ["soapenc", "soapenv", "xsd", "xsi"] },
     references: [
-        { target: { localName: "Body" }, transforms: [EXCLUSIVE_C14N], inclusiveNamespaces: ["soapenc", "xsd", "xsi"] },
-        { target: { localName: "Timestamp" }, transforms: [EXCLUSIVE_C14N], inclusiveNamespaces: ["wsse", "soapenc", "soapenv", "xsd", "xsi"] }
+        { target: { localName: "Body", namespaceUri: SOAP_ENVELOPE }, transforms: [EXCLUSIVE_C14N], inclusiveNamespaces: ["soapenc", "xsd", "xsi"] },
+        {
+            target: { localName: "Timestamp", namespaceUri: NAMESPACES.wsu },
+            transforms: [EXCLUSIVE_C14N],
+            inclusiveNamespaces: ["wsse", "soapenc", "soapenv", "xsd", "xsi"]
+        }
     ],
     keyInfo: {
         id: "KI-1",
         xml: `<wsse:SecurityTokenReference xmlns:wsse="${NAMESPACES.wsse}"><wsse:Reference URI="#X509-1" ValueType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-x509-token-profile-1.0#X509v3"/></wsse:SecurityTokenReference>`
     },
-    location: { element: { localName: "Timestamp" }, position: "after" }
+    location: { element: { localName: "Timestamp", namespaceUri: NAMESPACES.wsu }, position: "after" }
 };
 
 export const signStream = (xml: XmlStream, options: SignOptions): Promise<string> => readAll(signXmlStream(xml, options));

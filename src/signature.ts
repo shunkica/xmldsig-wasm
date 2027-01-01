@@ -3,6 +3,7 @@ import { Budget, ITEM_SIZE } from "./budget.ts";
 import { ByteBuffer, concat, decodeBase64, decodeUtf8, utf8 } from "./bytes.ts";
 import { Canonicalizer, splitPrefixList } from "./c14n.ts";
 import { XmlSignatureError } from "./errors.ts";
+import type { Limits } from "./limits.ts";
 import { PendingOutput } from "./output.ts";
 import { getAttribute, namespacesInScope, parse, qualifiedName } from "./parse.ts";
 import type { ElementNode, EventFilter, XmlSource, XmlVisitor } from "./parse.ts";
@@ -37,8 +38,8 @@ interface SignatureParts {
     readonly keyInfo: Fragment | undefined;
 }
 
-/** Which signature to verify: the only one, the first one, by its `Id`, or by 0-based index in document order. */
-export type SignatureSelector = "only" | "first" | { id: string } | { index: number };
+/** Which signature to verify: the only one, by its `Id`, or by 0-based index in document order. */
+export type SignatureSelector = "only" | { id: string } | { index: number };
 
 /**
  * The elements that are read of a KeyInfo. All others are ignored, such as certificate revocation lists. In SignedInfo, an unknown element is
@@ -53,6 +54,7 @@ const READ_IN_KEY_INFO = new Set([
     "X509SerialNumber",
     "X509SubjectName",
     "X509SKI",
+    "X509Digest",
     "SecurityTokenReference",
     "Reference",
     "KeyIdentifier",
@@ -74,8 +76,7 @@ const READ_IN_KEY_INFO = new Set([
     // only for errors that name them
     "RetrievalMethod",
     "KeyInfoReference",
-    "DEREncodedKeyValue",
-    "X509Digest"
+    "DEREncodedKeyValue"
 ]);
 
 /** Keeps elements with their content in memory. The parser has to report that content, except where `startElement` returns undefined. */
@@ -338,7 +339,7 @@ class Selection {
     }
 
     check(): void {
-        if (this.count > 1 && this.selector !== "first") {
+        if (this.count > 1) {
             throw new XmlSignatureError("The document contains more than one signature that could be the one to verify", {
                 code: "SEVERAL_SIGNATURES"
             });
@@ -346,12 +347,10 @@ class Selection {
     }
 
     private isSelected(signature: ElementNode): boolean {
-        if (typeof this.selector === "string") {
+        if (this.selector === "only") {
             return true;
         }
-        return "index" in this.selector
-            ? this.seen === this.selector.index
-            : hasId(signature, this.selector.id, [{ localName: "Id", namespaceUri: null }]);
+        return "index" in this.selector ? this.seen === this.selector.index : hasId(signature, this.selector.id, []);
     }
 }
 
@@ -627,8 +626,25 @@ export function certificateSources(keyInfo: Fragment) {
     return { tokenReferences, x509Data, embedded, references };
 }
 
+/** What a KeyInfo identifies certificates by, of each kind: one certificate can be identified in several ways. */
+function identifierElements({ tokenReferences, x509Data }: ReturnType<typeof certificateSources>) {
+    const inX509Data = (name: string, namespaceUri?: string) => x509Data.flatMap(data => childrenNamed(data, name, namespaceUri));
+    const identifiers = (type: Parameters<typeof keyIdentifiers>[1]) =>
+        tokenReferences.flatMap(tokenReference => keyIdentifiers(tokenReference, type));
+    return {
+        issuerSerials: inX509Data("X509IssuerSerial"),
+        subjectNames: inX509Data("X509SubjectName"),
+        subjectKeyIds: [...inX509Data("X509SKI"), ...identifiers("X509SubjectKeyIdentifier")],
+        thumbprints: identifiers("ThumbprintSHA1"),
+        digests: inX509Data("X509Digest", NAMESPACES.dsig11)
+    };
+}
+
+/** No more of each kind than `limits.maxCertificates`. */
+export type IdentifierElements = ReturnType<typeof identifierElements>;
+
 /** The KeyIdentifiers with a type of the X.509 token profile, or of WS-Security 1.1. */
-export function keyIdentifiers(tokenReference: Fragment, type: "X509v3" | "X509SubjectKeyIdentifier" | "ThumbprintSHA1"): Fragment[] {
+function keyIdentifiers(tokenReference: Fragment, type: "X509v3" | "X509SubjectKeyIdentifier" | "ThumbprintSHA1"): Fragment[] {
     return childrenNamed(tokenReference, "KeyIdentifier", NAMESPACES.wsse).filter(({ element }) =>
         getAttribute(element, "ValueType")?.endsWith(`#${type}`)
     );
@@ -646,26 +662,38 @@ interface CertificateElements {
     readonly elements: readonly Fragment[];
     /** The token that it refers to although it has certificates itself, if it is clear which one is meant. */
     readonly additional: readonly Fragment[];
+    readonly identifiers: IdentifierElements;
     /** Why there are none. */
     readonly problem?: XmlSignatureError;
 }
 
-/**
- * Finds what `trustedCertificates` tries, and what `findKey` gets. Which certificate is trusted doesn't matter here. Throws if there are too many,
- * or if several tokens could be meant and there is nothing else.
- */
-export function certificateElements(keyInfo: Fragment, tokens: SecurityTokens, budget: Budget): CertificateElements {
-    const { maxCertificates } = budget.limits;
-    const { embedded, references } = certificateSources(keyInfo);
-    if (embedded.length > maxCertificates) {
+/** Where a KeyInfo has or identifies certificates. Throws if there are too many, or too many of the `identifierElements`. */
+export function limitedSources(keyInfo: Fragment, { maxCertificates }: Required<Limits>) {
+    const sources = certificateSources(keyInfo);
+    if (sources.embedded.length > maxCertificates) {
         throw new XmlSignatureError(`KeyInfo has more than ${maxCertificates} certificates`);
     }
+    const identifiers = identifierElements(sources);
+    if (Object.values(identifiers).some(({ length }) => length > maxCertificates)) {
+        throw new XmlSignatureError(`KeyInfo identifies more than ${maxCertificates} certificates`);
+    }
+    return { ...sources, identifiers };
+}
+
+/**
+ * Finds what `trustedCertificates` tries, and what `findKey` gets. Which certificate is trusted doesn't matter here. Throws if there are too many,
+ * or too many of the `identifierElements`, or if several tokens could be meant and there is nothing else.
+ */
+export function certificateElements(keyInfo: Fragment, tokens: SecurityTokens, budget: Budget): CertificateElements {
+    const { embedded, references, identifiers } = limitedSources(keyInfo, budget.limits);
     if (embedded.length > 0) {
-        const token = embedded.length < maxCertificates ? clearToken(references, tokens) : undefined;
-        return { elements: embedded, additional: token ? [token] : [] };
+        const token = embedded.length < budget.limits.maxCertificates ? clearToken(references, tokens) : undefined;
+        return { elements: embedded, additional: token ? [token] : [], identifiers };
     }
     const token = onlyToken(keyInfo, tokens);
-    return token instanceof XmlSignatureError ? { elements: [], additional: [], problem: token } : { elements: token ? [token] : [], additional: [] };
+    return token instanceof XmlSignatureError
+        ? { elements: [], additional: [], identifiers, problem: token }
+        : { elements: token ? [token] : [], additional: [], identifiers };
 }
 
 /** The token that a KeyInfo without certificates refers to, or why it refers to none. */
@@ -701,14 +729,12 @@ function clearToken(references: readonly Fragment[], tokens: SecurityTokens): Fr
 const UNSUPPORTED = [
     ["RetrievalMethod", NAMESPACES.ds],
     ["KeyInfoReference", NAMESPACES.dsig11],
-    ["DEREncodedKeyValue", NAMESPACES.dsig11],
-    ["X509Digest", NAMESPACES.dsig11]
+    ["DEREncodedKeyValue", NAMESPACES.dsig11]
 ] as const;
 
 /** The error if KeyInfo has no usable key, which names the `UNSUPPORTED` elements that it has. @param wanted what it doesn't have */
 export function noKeyIn(keyInfo: Fragment, wanted: string): XmlSignatureError {
-    const elements = [keyInfo, ...childrenNamed(keyInfo, "X509Data")].flatMap(({ children }) => children.map(({ element }) => element));
-    const unsupported = UNSUPPORTED.filter(([name, namespaceUri]) => elements.some(element => isNamed(element, name, namespaceUri)));
+    const unsupported = UNSUPPORTED.filter(([name, namespaceUri]) => childrenNamed(keyInfo, name, namespaceUri).length > 0);
     const names = unsupported.map(([localName]) => localName).join(" and ");
     return new XmlSignatureError(`KeyInfo has no ${wanted}${names && `, only ${names}, which this library doesn't support`}`);
 }

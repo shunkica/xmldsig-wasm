@@ -1,7 +1,7 @@
 // Signatures with XPath.
 import { TRANSFORM, verifyXml } from "../../src/index.ts";
 import type { ReferenceOptions, SignOptions, VerifyOptions, XPathTransform } from "../../src/index.ts";
-import { fixture, namesOf, referencesOf, signerCertificate, signerKey } from "./helpers.ts";
+import { fixture, idAttributes, namesOf, referencesOf, signerCertificate, signerKey } from "./helpers.ts";
 
 const { XPATH, XPATH_FILTER } = TRANSFORM;
 
@@ -17,7 +17,7 @@ export const vectors = JSON.parse(fixture("xpath.json")) as {
 export const publicKeyOnly = { publicKey: signerCertificate.publicKey };
 
 /** Accepts that something other than the signature is left out. */
-export const permissive = { key: publicKeyOnly, allowXPath: true };
+export const permissive = { key: publicKeyOnly, allowXPath: true, idAttributes };
 
 /** With the prefixes of the document in `vectors`, and `ds`. */
 export const xpathTransform = (xpath: string, algorithm: XPathTransform["algorithm"] = XPATH): XPathTransform => ({
@@ -31,6 +31,7 @@ export const optionsFor = (transforms: ReferenceOptions["transforms"], options: 
     privateKey: signerKey,
     prefix: "ds",
     references: [{ target: "document", transforms }],
+    idAttributes,
     ...options
 });
 

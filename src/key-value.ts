@@ -1,4 +1,5 @@
-import { base64, concat, decodeBase64 } from "./bytes.ts";
+import { base64, concat, decodeBase64, withoutZeros } from "./bytes.ts";
+import { DerSequence } from "./der.ts";
 import { XmlSignatureError } from "./errors.ts";
 import { getAttribute, qualifiedName } from "./parse.ts";
 import { base64Content, onlyChild, optionalChild } from "./signature.ts";
@@ -38,12 +39,21 @@ const MAX_INTEGER = 2048;
 
 /** An unsigned integer in its shortest encoding, as JWK and DER need it. */
 export function integerContent(fragment: Fragment): Uint8Array {
-    const bytes = base64Content(fragment);
-    const start = bytes.findIndex(byte => byte !== 0);
-    if (start !== -1 && bytes.length - start > MAX_INTEGER) {
+    const digits = withoutZeros(base64Content(fragment));
+    if (digits.length > MAX_INTEGER) {
         throw new XmlSignatureError(`${qualifiedName(fragment.element)} is too large for a key`);
     }
-    return bytes.subarray(start === -1 ? bytes.length - 1 : start);
+    return digits;
+}
+
+/** The key in the SubjectPublicKeyInfo of one for RSA, without what it is restricted to if it is only for RSASSA-PSS. */
+export function rsaKeyIn(spki: Uint8Array<ArrayBuffer>): PublicJwk {
+    const fields = new DerSequence(spki).enter();
+    fields.take(0x30);
+    // the BIT STRING begins with the number of unused bits
+    const numbers = new DerSequence(fields.take(0x03).subarray(1)).enter();
+    const [n, e] = [numbers.take(0x02), numbers.take(0x02)].map(number => base64Url(withoutZeros(number)));
+    return { kty: "RSA", n, e };
 }
 
 /** Read the public JWK, or undefined for a DSAKeyValue. */

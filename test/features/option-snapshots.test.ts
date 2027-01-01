@@ -31,7 +31,8 @@ import {
     signerCertificate,
     signerKey,
     signStream,
-    streamOf
+    streamOf,
+    idAttributes
 } from "../support/helpers.ts";
 import { signedWithCertificate, trusts } from "../support/issuing.ts";
 
@@ -45,11 +46,12 @@ describe("options of a function", () => {
             references: [reference],
             location: { element: { id: "b" }, position: "after" },
             keyInfo: { id: "info", xml: "<k/>" },
-            objects: [{ xml: "<o/>" }]
+            objects: [{ xml: "<o/>" }],
+            idAttributes
         };
         const expected = signXml(xml, options);
-        const { privateKey, ...ofSignature } = options as SignOptions & { privateKey: string };
-        const streams = [signXmlStream(streamOf(xml), options), new Signer({ privateKey }).signXmlStream(streamOf(xml), ofSignature)];
+        const { privateKey, idAttributes: _, ...ofSignature } = options as SignOptions & { privateKey: string };
+        const streams = [signXmlStream(streamOf(xml), options), new Signer({ privateKey, idAttributes }).signXmlStream(streamOf(xml), ofSignature)];
         options.id = "late";
         reference.target.id = "b";
         reference.transforms.pop();
@@ -113,15 +115,15 @@ describe("options of a function", () => {
             for (const verify of [
                 (options: VerifyOptions) => verifyXmlAsync(xml, options),
                 (options: VerifyOptions) => verifyXmlStream(streamOf(xml), options),
-                ({ key, signature }: VerifyOptions) => new Verifier({ key }).verifyXmlAsync(xml, { signature }),
-                ({ key, signature }: VerifyOptions) => new Verifier({ key }).verifyXmlStream(streamOf(xml), { signature })
+                ({ key, signature, idAttributes }: VerifyOptions) => new Verifier({ key, idAttributes }).verifyXmlAsync(xml, { signature }),
+                ({ key, signature, idAttributes }: VerifyOptions) => new Verifier({ key, idAttributes }).verifyXmlStream(streamOf(xml), { signature })
             ]) {
                 const signature = { id: "a" };
                 const findKey = async () => {
                     signature.id = "changed while it waits";
                     return { publicKey: signerCertificate };
                 };
-                const pending = verify({ key: { findKey }, signature });
+                const pending = verify({ key: { findKey }, signature, idAttributes });
                 signature.id = "b";
                 const result = await pending;
                 assert.deepEqual(outcome(result), expected);
@@ -151,10 +153,10 @@ describe("options of a Signer or a Verifier", () => {
         const certificate = Buffer.from(signerCertificate.raw);
         const ca = Buffer.from(caCertificate.raw);
         const secret = Buffer.from("0123456789abcdef0123456789abcdef");
-        const options: SignerOptions = { privateKey, keyInfo: { certificates: [certificate] } };
+        const options: SignerOptions = { privateKey, keyInfo: { certificates: [certificate] }, idAttributes };
         const signer = new Signer(options);
-        const verifier = new Verifier({ key: { trustedCertificates: [ca] } });
-        const hmac = { signer: new Signer({ secret }), verifier: new Verifier({ key: { secret } }) };
+        const verifier = new Verifier({ key: { trustedCertificates: [ca] }, idAttributes });
+        const hmac = { signer: new Signer({ secret, idAttributes }), verifier: new Verifier({ key: { secret }, idAttributes }) };
         for (const input of [privateKey, certificate, ca, secret]) {
             input.fill(0);
         }
@@ -199,11 +201,11 @@ describe("options of a Signer or a Verifier", () => {
         type CheckedKey = Exclude<KnownKey, { publicKey: unknown } | { secret: unknown }>;
         for (const key of [{ trustedCertificates: [expired] }, { trustedKeys: [expired] }, { acceptAnyCertificate: true }] as CheckedKey[]) {
             const options = { ...key, checkValidity: true };
-            const verifier = new Verifier({ key: options });
+            const verifier = new Verifier({ key: options, idAttributes });
             options.checkValidity = false;
             const result = verifier.verifyXml(signed);
             assert.match(String(!result.valid && result.error), /expired/);
-            assert.ok(new Verifier({ key: options }).verifyXml(signed).valid);
+            assert.ok(new Verifier({ key: options, idAttributes }).verifyXml(signed).valid);
         }
     });
 
@@ -212,8 +214,12 @@ describe("options of a Signer or a Verifier", () => {
         const signed = signedWithCertificate(expired);
         const validAt = new Date(expired.validTo);
         const key = { ...trusts(expired), validAt };
-        const verifiers = [new Verifier({ key }), new web.Verifier({ key })];
-        const pending = [pool.verifyXml(signed, { key }), pool.verifyXml(signed, { key }), web.verifyXml(signed, { key })];
+        const verifiers = [new Verifier({ key, idAttributes }), new web.Verifier({ key, idAttributes })];
+        const pending = [
+            pool.verifyXml(signed, { key, idAttributes }),
+            pool.verifyXml(signed, { key, idAttributes }),
+            web.verifyXml(signed, { key, idAttributes })
+        ];
         validAt.setTime(Date.now());
         for (const result of [...(await Promise.all(pending)), ...verifiers.map(verifier => verifier.verifyXml(signed))]) {
             assert.ok((await result).valid);

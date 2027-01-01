@@ -1,16 +1,31 @@
 import { canonicalizationMethod, digestName, isCanonicalization, isExclusive } from "./algorithms.ts";
+import { base64 } from "./bytes.ts";
 import { Context } from "./context.ts";
-import { XmlSignatureError } from "./errors.ts";
+import { toError, XmlSignatureError } from "./errors.ts";
 import { writeKeyValue } from "./key-value.ts";
 import { allLimits } from "./limits.ts";
 import type { Limits } from "./limits.ts";
 import { isNcName } from "./names.ts";
-import { getAttribute, parse, readSource } from "./parse.ts";
+import { parse, readSource } from "./parse.ts";
 import type { ElementNode, EventFilter, XmlAttribute, XmlVisitor } from "./parse.ts";
 import { collectHashes, ReferenceVisitor } from "./references.ts";
 import type { CreateHash, Hash } from "./references.ts";
-import { checkAddedAttributes, DEFAULT_ID_ATTRIBUTES, describe, findId, hasId, idsOf, idsOfFragment, matches, namesOf } from "./select.ts";
-import type { ElementSelector, IdAttribute } from "./select.ts";
+import {
+    addableAttributes,
+    areInSignedInfo,
+    checkAddedAttributes,
+    describe,
+    ElementFinder,
+    filterFor,
+    findId,
+    idAttributesOf,
+    idIn,
+    idsOf,
+    idsOfFragment,
+    isId,
+    withIdHint
+} from "./select.ts";
+import type { AddableAttribute, ElementSelector, IdAttribute, ReferenceTarget } from "./select.ts";
 import { escapeAttribute, escapeText, writeAttributes } from "./serialize.ts";
 import { Insertions } from "./splice.ts";
 import type { StreamSource } from "./stream.ts";
@@ -19,9 +34,10 @@ import type { XPathExpression } from "./transforms.ts";
 import { CANONICALIZATION, DIGEST, NAMESPACES, TRANSFORM } from "./uris.ts";
 import type { CanonicalizationUri, DigestUri, SIGNATURE, SignatureUri, TransformUri, XPathTransformUri } from "./uris.ts";
 import { readSignedData } from "./verify.ts";
+import { readCertificateIds, writeName } from "./x509.ts";
 import type { XmlParser } from "./xml-parser.ts";
-import { isOmitted, omissionFilter } from "./xpath.ts";
-import type { MergedOmissions, Omissions } from "./xpath.ts";
+import { isOmitted } from "./xpath.ts";
+import type { MergedOmissions } from "./xpath.ts";
 
 export interface ReferenceOptions {
     /**
@@ -29,6 +45,11 @@ export interface ReferenceOptions {
      * or in `keyInfo` and `objects`. An element of the document without an ID gets one.
      */
     target: "document" | ElementSelector;
+    /**
+     * Only for formats that want another URI than that one: `""` for an empty one, or `null` for none. Then an element needs no ID, but the
+     * receiver has to know what is signed. Here, give the same `uri` and `target` as the option `references` of `verifyXml`.
+     */
+    uri?: ReferenceTarget["uri"];
     /**
      * Default: exclusive C14N, for `"document"` and `"root"` after the enveloped-signature transform.
      *
@@ -87,27 +108,60 @@ export interface SigningOptions<Certificate> {
     prefix?: string;
     /** Content of the KeyInfo that is the same for all documents. */
     keyInfo?: {
-        /** Certificates to put into X509Data. */
+        /** Certificates to put into X509Data. One of them has to belong to the key, which isn't checked for a `secret`. */
         certificates?: readonly Certificate[];
+        /**
+         * What to write into X509Data. Default: only `"certificate"`, which stands for all `certificates`. The others say which certificate it
+         * is, for receivers that have it. They are for the first of the `certificates`, which has to be the one of the key then. Each can
+         * only be there once.
+         */
+        x509Data?: readonly X509DataItem[];
         /** Add the public key as a KeyValue. */
         keyValue?: boolean;
     };
-    /** Attributes that hold element IDs. Default: `Id`, `ID` and `id`. The first one is added where an ID is missing. */
+    /**
+     * Attributes that hold the IDs of elements. Needed to choose an element by its ID, and to sign one rather than the whole document, unless
+     * the `uri` of the reference is empty or `null`. The first one that isn't in `ANY_NAMESPACE` is added where an ID is missing. The `Id` of
+     * XMLDSig elements that have one by its schema always counts, but not that of other standards in the signature, such as XAdES.
+     */
     idAttributes?: readonly IdAttribute[];
     /**
      * Accept documents with a DTD. Its entities and default attributes are signed as if they were written out. An external subset,
      * external entities and parameter entities are always rejected, and so is a DTD that changes the new signature.
      */
     allowDtd?: boolean;
-    /** Only for tests: what is rejected as too much. */
+    /** What is rejected as too much. Lower it as you like, but we don't recommend raising it. */
     limits?: Limits;
+}
+
+/** The certificates, or the issuer and serial number, the SubjectKeyIdentifier or the subject of the first one. */
+export type X509DataItem = "certificate" | "issuerSerial" | "subjectKeyId" | "subjectName";
+
+/**
+ * The certificates of which one has to belong to the key that signs, and the error if none does: a receiver that takes the key from KeyInfo would
+ * find the signature invalid.
+ */
+export function certificatesOfKey<Certificate>(
+    certificates: readonly Certificate[],
+    x509Data: readonly X509DataItem[] = []
+): { candidates: readonly Certificate[]; problem: string } {
+    // what identifies a certificate is about the first one
+    return x509Data.some(item => item !== "certificate")
+        ? {
+              candidates: certificates.slice(0, 1),
+              problem: "The first of keyInfo.certificates doesn't belong to the key that signs, but it is the one that keyInfo.x509Data identifies"
+          }
+        : {
+              candidates: certificates,
+              problem: "None of keyInfo.certificates belongs to the key that signs. Include the certificate that was issued for it"
+          };
 }
 
 /** Options for one signature. */
 export interface SignatureOptions {
     /** What to sign. Default: the whole document. */
     references?: readonly ReferenceOptions[];
-    /** Where to put the signature, relative to the first element that matches. Default: at the end of the document element. */
+    /** Where to put the signature, relative to the only element that matches. Default: at the end of the document element. */
     location?: { element: ElementSelector; position: "append" | "prepend" | "before" | "after" };
     /** `Id` attribute of the Signature. */
     id?: string;
@@ -139,15 +193,20 @@ class Signing {
     private readonly builder: SignatureBuilder;
     private readonly options: SignatureOptions;
     readonly signatureValueId: string | undefined;
+    /** The ID that the location of the signature is found by. */
+    readonly locationId: string | undefined;
     readonly signatureElement: ElementNode;
+    private readonly keyInfo: string;
     /** The KeyInfo and Object elements. */
     private readonly content: string;
     readonly references: readonly SignedReference[];
     readonly idAttributes: readonly IdAttribute[];
     /** By the IDs that they have or are looked for by. */
     private readonly byId = new Map<string, Set<SignedReference>>();
-    /** The others, to elements that are found by name. */
+    /** The others, to elements that are found by name or by a path. */
     private readonly byName: readonly SignedReference[];
+    /** Those to an element that a verifier finds by the same selector, because the URI doesn't have its ID. */
+    readonly bySelector: readonly SignedReference[];
     /** The IDs of the elements before a target. For a stream, only those that a target with an ID may be confused with. */
     private readonly earlierIds = new Set<string>();
     private readonly keepsIds: boolean;
@@ -160,53 +219,90 @@ class Signing {
         if (references.length === 0) {
             throw new XmlSignatureError("At least one reference is required");
         }
-        const { allowDtd, idAttributes, limits } = builder.options;
+        const { allowDtd, idAttributes = [], limits } = builder.options;
         const { maxReferences, maxTransforms } = limits;
         if (references.length > maxReferences) {
             throw new XmlSignatureError(`A signature can't have more than ${maxReferences} references`);
         }
+        checkUris(references);
         this.builder = builder;
         this.options = options;
         this.signatureValueId = options.signatureValueId;
+        this.locationId = options.location && idIn(options.location.element);
         this.signatureElement = signatureElement(options.id);
-        this.content = builder.content(options);
-        this.references = references.map(reference => new SignedReference(reference, hash, allowDtd, maxTransforms));
-        this.idAttributes = idAttributes ?? DEFAULT_ID_ATTRIBUTES;
+        this.keyInfo = builder.keyInfo(options.keyInfo);
+        this.content = this.keyInfo + builder.objects(options.objects);
+        this.references = references.map(reference => new SignedReference(reference, idAttributes, hash, allowDtd, maxTransforms));
+        this.idAttributes = idAttributes;
         this.keepsIds = !isStream;
-        this.byName = this.references.filter(({ options: { target } }) => target !== "document" && !(typeof target === "object" && "id" in target));
+        this.byName = this.references.filter(({ options: { target } }) => target !== "document" && !isId(target));
+        this.bySelector = this.references.filter(({ finder, isById }) => finder && !isById);
         for (const reference of this.references) {
             this.addIds(reference);
         }
     }
 
+    /** Whether something in SignedInfo or SignatureValue may have an ID, or match a selector. Usually nothing does, which saves parsing them. */
+    private get hasOtherIds(): boolean {
+        const ids = [this.signatureValueId, ...this.references.map(({ options }) => options.id)];
+        return this.bySelector.length > 0 || ids.some(id => id !== undefined) || areInSignedInfo(this.idAttributes);
+    }
+
     /** Call when the IDs of a reference are known. */
     addIds(reference: SignedReference): void {
         const { target } = reference.options;
-        for (const id of [...reference.ids, ...(typeof target === "object" && "id" in target ? [target.id] : [])]) {
+        for (const id of [...reference.ids, ...(isId(target) ? [target.id] : [])]) {
             this.byId.set(id, (this.byId.get(id) ?? new Set()).add(reference));
         }
     }
 
     /** The references that use an ID of the element. */
     private withIdOf(element: ElementNode): SignedReference[] {
-        return idsOf(element, this.idAttributes).flatMap(id => [...(this.byId.get(id) ?? [])]);
+        // usually none do if the whole document is signed, and any number of elements can have an ID
+        return this.byId.size === 0 ? [] : idsOf(element, this.idAttributes).flatMap(id => [...(this.byId.get(id) ?? [])]);
     }
 
     /** The references to the element. */
     targetsAt(element: ElementNode): SignedReference[] {
-        return [...new Set([...this.byName, ...this.withIdOf(element)])].filter(reference => reference.isTarget(element, this.idAttributes));
+        return [...new Set([...this.byName, ...this.withIdOf(element)])].filter(({ finder }) => finder!.isAt(element));
     }
 
-    /** Reject an element with the ID of another one that is signed. Before that one, keep the ID for `checkEarlierIds`. */
-    checkId(element: ElementNode, isInDocument: boolean): void {
-        for (const reference of this.withIdOf(element)) {
-            const repeated = reference.ids.filter(id => hasId(element, id, this.idAttributes));
-            if (repeated.length > 0 && !reference.covers(element.index, isInDocument)) {
-                if (reference.isResolved) {
-                    throw reference.repeatedId();
-                }
-                repeated.forEach(id => this.earlierIds.add(id));
+    /**
+     * Reject an element with the ID of another one that is signed. If one that is signed later may have it, keep it for `checkEarlierIds`.
+     *
+     * @param isInDocument if not, the IDs are kept for a stream as well
+     */
+    checkIds(element: ElementNode, isInDocument: boolean): void {
+        /** Whether an element is still to come whose ID isn't known. */
+        const isAnyUnknown = this.byName.some(({ isResolved, isById }) => isById && !isResolved);
+        if (this.byId.size === 0 && !isAnyUnknown) {
+            return;
+        }
+        for (const id of idsOf(element, this.idAttributes)) {
+            const others = [...(this.byId.get(id) ?? [])].filter(
+                reference => reference.ids.includes(id) && !reference.covers(element.index, isInDocument)
+            );
+            const signed = others.find(({ isResolved }) => isResolved);
+            if (signed) {
+                throw signed.repeatedId();
             }
+            if (others.length > 0 || (isAnyUnknown && (this.keepsIds || !isInDocument))) {
+                this.earlierIds.add(id);
+            } else if (isAnyUnknown) {
+                this.hasForgottenIds = true;
+            }
+        }
+    }
+
+    notFound(what: string, target: ElementSelector): XmlSignatureError {
+        const message = `The document doesn't contain ${what}: ${describe(target)}`;
+        return new XmlSignatureError(withIdHint(message, this.idAttributes, target));
+    }
+
+    /** Reject an ID in the new signature that the location is found by: it would be ambiguous as soon as the signature is there. */
+    checkLocationId(id: string): void {
+        if (id === this.locationId) {
+            throw new XmlSignatureError(`The new signature can't have the ID that its location is found by, "${id}"`);
         }
     }
 
@@ -217,20 +313,6 @@ class Signing {
         }
     }
 
-    /** @param isInDocument if not, the IDs are kept for a stream as well */
-    addEarlierIds(element: ElementNode, isInDocument: boolean): void {
-        if (this.byName.every(({ isResolved, options: { target } }) => isResolved || typeof target !== "object")) {
-            return;
-        }
-        for (const id of idsOf(element, this.idAttributes)) {
-            if (this.keepsIds || !isInDocument) {
-                this.earlierIds.add(id);
-            } else {
-                this.hasForgottenIds = true;
-            }
-        }
-    }
-
     /**
      * Make the signature, once the document has been digested.
      *
@@ -238,8 +320,8 @@ class Signing {
      * @param document its budget is also charged for what is digested of the signature, as when verifying
      */
     prepare<Result>(parent: ElementNode, { prolog, budget }: DocumentSigner, insert: (signature: string) => Result) {
-        const { references, builder, content } = this;
-        const { signatureValueId } = this;
+        const { references, builder, content, signatureValueId } = this;
+        const given = references.flatMap(({ options: { uri, target } }) => (uri === undefined ? [] : [{ uri, target }]));
         const { id, keyInfo, objects = [] } = this.options;
         const context = new Context(parent, budget.limits);
         if (keyInfo?.xml !== undefined) {
@@ -252,13 +334,25 @@ class Signing {
         budget.addDocument(source.content.length);
         const signatureContent = new SignatureContentSigner(this, context.size);
         parse({ ...source, budget }, signatureContent);
+        let otherIds: ReadonlySet<string> = new Set();
+        if (this.hasOtherIds) {
+            // not before, because the URI of a reference into the content wasn't known. The digests don't matter
+            const children = builder.signedInfo(references, []) + builder.signatureValue("", signatureValueId);
+            const others = new SignedInfoCheck(this, signatureContent, context.size);
+            parse(context.wrap(builder.signature(id, children)), others);
+            otherIds = others.ids;
+        }
         for (const reference of references) {
             if (!reference.isResolved) {
-                throw new XmlSignatureError(`The document doesn't contain what is to be signed: ${reference.description}`);
+                throw this.notFound("what is to be signed", reference.options.target as ElementSelector);
             }
-            if (reference.ids.some(id => signatureContent.hasOther(id, reference))) {
+            if (reference.isAlsoInSignature) {
+                throw reference.ambiguous();
+            }
+            if (reference.ids.some(id => signatureContent.hasOther(id, reference) || otherIds.has(id))) {
                 throw reference.repeatedId();
             }
+            reference.finder?.checkOtherIds(otherIds);
         }
 
         for (const reference of references) {
@@ -270,9 +364,26 @@ class Signing {
             if (prolog !== "") {
                 context.checkDtd(prolog, signature(""));
             }
-            const data = readSignedData(context.wrap(builder.signature(id, signedInfo + builder.signatureValue("AAAA", undefined))), parent);
+            // what the builder writes is never too much
+            const counted = keyInfo?.xml === undefined ? "" : this.keyInfo;
+            const unsigned = builder.signature(id, signedInfo + builder.signatureValue("AAAA", undefined) + counted);
+            const data = readSignedData(context.wrap(unsigned), parent, given);
             return { data, insert: (value: string) => insert(signature(value)) };
         };
+    }
+}
+
+/** The URI that doesn't depend on an ID: empty, or null for none. Undefined if it does. */
+const fixedUri = ({ uri, target }: ReferenceOptions) => (uri === undefined && target === "document" ? "" : uri);
+
+/** Reject URIs by which a receiver couldn't know which reference is meant. */
+function checkUris(references: readonly ReferenceOptions[]): void {
+    if (references.filter(reference => fixedUri(reference) === null).length > 1) {
+        throw new XmlSignatureError("Only one of the references can be without a URI");
+    }
+    const withEmptyUri = references.filter(reference => fixedUri(reference) === "");
+    if (withEmptyUri.length > 1 && withEmptyUri.some(({ target }) => target !== "document")) {
+        throw new XmlSignatureError("If one of the references to an element has an empty URI, no other one can have that");
     }
 }
 
@@ -289,15 +400,28 @@ class SignedReference {
     /** The index of the only element with each name in `omissions.aroundSignature`, once found. */
     private readonly aroundSignature: (number | undefined)[] = [];
     readonly digestAlgorithm: DigestUri;
+    /** Whether the URI is to the ID of the element, so that it needs one. */
+    readonly isById: boolean;
+    /** Undefined for none, and until the ID is known. */
     uri: string | undefined;
-    /** The IDs that a verifier may look for, once they are known. Empty for the whole document. */
+    /** The IDs that a verifier may look for, once they are known. Empty if it doesn't find the element by the URI. */
     ids: readonly string[] = [];
     apexIndex: number | undefined;
     /** Whether the signed element is in the document, and not in the new signature. */
     private isInDocument = false;
+    /** Whether the selector matches an element of the new signature, other than the signed one, once that is in the document. */
+    isAlsoInSignature = false;
     readonly pipeline: TransformPipeline;
+    /** Undefined for the whole document. */
+    readonly finder: ElementFinder | undefined;
 
-    constructor(options: ReferenceOptions, createHash: CreateHash, allowDtd: boolean | undefined, maxTransforms: number) {
+    constructor(
+        options: ReferenceOptions,
+        idAttributes: readonly IdAttribute[],
+        createHash: CreateHash,
+        allowDtd: boolean | undefined,
+        maxTransforms: number
+    ) {
         const { target, inclusiveNamespaces, transforms = defaultTransforms(target) } = options;
         this.options = options;
         this.transforms = transforms;
@@ -328,24 +452,22 @@ class SignedReference {
         this.digestAlgorithm = options.digestAlgorithm ?? DIGEST.SHA256;
         const hash = createHash(digestName(this.digestAlgorithm));
         this.pipeline = new TransformPipeline(steps, chunk => hash.update(chunk), allowDtd);
-        if (target === "document") {
-            this.uri = "";
-        } else if (typeof target === "object" && "id" in target) {
+        this.finder = target === "document" ? undefined : new ElementFinder(target, idAttributes);
+        const uri = fixedUri(options);
+        this.isById = uri === undefined;
+        this.uri = uri ?? undefined;
+        if (this.isById && isId(target)) {
             // an element before the signed one may have the other form of the ID
             this.ids = idsOfFragment(target.id) ?? [];
         }
     }
 
     get isResolved(): boolean {
-        return this.uri !== undefined;
+        return this.options.target === "document" || this.apexIndex !== undefined;
     }
 
     get description(): string {
         return this.options.target === "document" ? "the document" : describe(this.options.target);
-    }
-
-    isTarget(element: ElementNode, idAttributes: readonly IdAttribute[]): boolean {
-        return this.options.target !== "document" && matches(element, this.options.target, idAttributes);
     }
 
     leavesOut(element: ElementNode, { anywhere, aroundSignature }: MergedOmissions): boolean {
@@ -383,11 +505,12 @@ class SignedReference {
         });
     }
 
-    begin(apex: ElementNode, id: string, isInDocument: boolean): void {
+    /** @param id only if the URI is to that */
+    begin(apex: ElementNode, id: string | undefined, isInDocument: boolean): void {
         if (this.isResolved) {
-            throw new XmlSignatureError(`What is to be signed is ambiguous, there is more than one: ${this.description}`);
+            throw this.ambiguous();
         }
-        const ids = idsOfFragment(id);
+        const ids = id === undefined ? [] : idsOfFragment(id);
         if (!ids) {
             throw new XmlSignatureError(`A Reference can't refer to an element by the ID "${id}"`);
         }
@@ -402,12 +525,18 @@ class SignedReference {
         this.apexIndex = apex.index;
         this.isInDocument = isInDocument;
         this.ids = ids;
-        this.uri = `#${id}`;
+        if (id !== undefined) {
+            this.uri = `#${id}`;
+        }
     }
 
     /** Compares by index, because each pass creates its own element objects. */
     covers(index: number, isInDocument: boolean): boolean {
         return isInDocument === this.isInDocument && index === this.apexIndex;
+    }
+
+    ambiguous(): XmlSignatureError {
+        return new XmlSignatureError(`What is to be signed is ambiguous, there is more than one: ${this.description}`);
     }
 
     leavesOutAll(): XmlSignatureError {
@@ -430,23 +559,6 @@ function readXPath({ algorithm, xpath, namespaces = {} }: XPathTransform): XPath
     return { expression: xpath, namespaces: new Map(Object.entries(namespaces)) };
 }
 
-/** Reports the selected elements, those with an ID, and those that may be left out. */
-function filterFor(
-    selectors: readonly ReferenceOptions["target"][],
-    idAttributes: readonly IdAttribute[],
-    omissions: readonly Omissions[] = []
-): EventFilter {
-    const { elements, attributes } = omissionFilter(omissions);
-    return {
-        elements: [
-            ...selectors.flatMap(selector => (typeof selector === "object" && "localName" in selector ? selector.localName : [])),
-            ...elements
-        ],
-        subtrees: [],
-        attributes: [...namesOf(idAttributes), ...attributes]
-    };
-}
-
 /** Digests the references whose targets it comes across. */
 abstract class TargetVisitor extends ReferenceVisitor<SignedReference> {
     protected readonly signing: Signing;
@@ -465,19 +577,22 @@ abstract class TargetVisitor extends ReferenceVisitor<SignedReference> {
 
     startElement(element: ElementNode): void {
         const { signing, isInDocument } = this;
-        for (const reference of signing.targetsAt(element)) {
-            reference.begin(element, this.idOf(element, reference), isInDocument);
+        const targets = signing.targetsAt(element);
+        // first, because the canonical form for one of them depends on an ID that is added for another
+        for (const reference of targets) {
+            reference.begin(element, reference.isById ? this.idOf(element, reference) : undefined, isInDocument);
             signing.addIds(reference);
+        }
+        for (const reference of targets) {
             this.receive(reference, element);
             signing.checkEarlierIds(reference);
         }
-        signing.checkId(element, isInDocument);
-        signing.addEarlierIds(element, isInDocument);
+        signing.checkIds(element, isInDocument);
     }
 
     private idOf(element: ElementNode, { options: { target } }: SignedReference): string {
         // an element may have several IDs
-        const id = typeof target === "object" && "id" in target ? target.id : findId(element, this.signing.idAttributes);
+        const id = isId(target) ? target.id : findId(element, this.signing.idAttributes);
         return id ?? this.addId(element);
     }
 
@@ -492,6 +607,7 @@ class DocumentSigner extends TargetVisitor {
     insertions!: Insertions;
     private parser!: XmlParser;
     private readonly location: Required<SignatureOptions>["location"];
+    private readonly locationFinder: ElementFinder;
     private locationElement: ElementNode | undefined;
     /** Whether that is an empty-element tag. */
     private isLocationEmpty = false;
@@ -504,9 +620,10 @@ class DocumentSigner extends TargetVisitor {
     constructor(signing: Signing, location: SignatureOptions["location"] = { element: "root", position: "append" }) {
         super(signing, true);
         this.location = location;
+        this.locationFinder = new ElementFinder(location.element, signing.idAttributes);
         this.withHere = signing.references.filter(({ omissions }) => omissions.aroundSignature.length > 0);
         this.filter = filterFor(
-            [location.element, ...targetsOf(signing.references)],
+            [...this.locationFinder.names, ...namesToFind(signing.references)],
             signing.idAttributes,
             signing.references.map(({ omissions }) => omissions)
         );
@@ -519,7 +636,7 @@ class DocumentSigner extends TargetVisitor {
     /** The element that the signature goes into. Use after the document has been parsed. */
     get signatureParent(): ElementNode {
         if (!this.parent) {
-            throw new XmlSignatureError(`The document doesn't contain the location of the signature: ${describe(this.location.element)}`);
+            throw this.signing.notFound("the location of the signature", this.location.element);
         }
         for (const reference of this.references) {
             reference.checkSignatureParent(this.parent);
@@ -534,8 +651,11 @@ class DocumentSigner extends TargetVisitor {
     }
 
     override startElement(element: ElementNode): void {
-        const isLocation = !this.locationElement && matches(element, this.location.element, this.signing.idAttributes);
+        const isLocation = this.locationFinder.isAt(element);
         if (isLocation) {
+            if (this.locationElement) {
+                throw new XmlSignatureError(`The location of the signature is ambiguous, there is more than one: ${describe(this.location.element)}`);
+            }
             this.locationElement = element;
             this.isLocationEmpty = this.parser.isEmptyTag;
             if (this.location.position === "before") {
@@ -584,17 +704,20 @@ class DocumentSigner extends TargetVisitor {
     }
 
     protected override addId(element: ElementNode): string {
-        const { idAttributes } = this.signing;
-        if (idAttributes.length === 0) {
-            throw new XmlSignatureError(`The element ${element.localName} has no ID to refer to it by, and idAttributes has none to add`);
+        const [idAttribute] = addableAttributes(idAttributesOf(element, this.signing.idAttributes));
+        if (idAttribute === undefined) {
+            const message = `A Reference to the element ${element.localName} needs its ID`;
+            throw new XmlSignatureError(
+                this.signing.idAttributes.length > 0
+                    ? `${message}. ANY_NAMESPACE doesn't say which one to add, so give idAttributes another one as well`
+                    : withIdHint(message, [])
+            );
         }
         const id = `_${crypto.randomUUID()}`;
-        const { attribute, isDeclared } = addIdAttribute(element, idAttributes[0], id);
-        this.parser.addAttribute(attribute, isDeclared);
-        if (!isDeclared) {
-            this.addedNamespace = [attribute.prefix!, attribute.namespaceUri!];
-        }
-        this.insertions.addToStartTag(writeAttributes(isDeclared ? [] : [[attribute.prefix!, attribute.namespaceUri!]], [attribute]));
+        const { attribute, declarations } = addIdAttribute(element, idAttribute, id);
+        this.parser.addAttribute(attribute, declarations.length === 0);
+        this.addedNamespace = declarations.at(0) ?? this.addedNamespace;
+        this.insertions.addToStartTag(writeAttributes(declarations, [attribute]));
         return id;
     }
 
@@ -607,6 +730,12 @@ class DocumentSigner extends TargetVisitor {
                 throw new XmlSignatureError(
                     `The signature would be inside what it signs, which needs the enveloped-signature transform: ${reference.description}`
                 );
+            }
+        }
+        const signature = { ...this.signing.signatureElement, parent };
+        for (const { finder, description } of this.signing.bySelector) {
+            if (finder!.place(signature)) {
+                throw new XmlSignatureError(`The new signature would match what is to be signed, and can't sign itself: ${description}`);
             }
         }
         this.parent = parent;
@@ -624,19 +753,22 @@ class IdCheck implements XmlVisitor {
     }
 
     startElement(element: ElementNode): void {
-        this.signing.checkId(element, true);
+        this.signing.checkIds(element, true);
     }
 }
 
-const targetsOf = (references: readonly SignedReference[]) => references.map(({ options }) => options.target);
+const namesToFind = (references: readonly SignedReference[]) => references.flatMap(({ finder }) => finder?.names ?? []);
 
-/** Add an ID to an element. @returns the attribute, and whether its namespace was declared already */
-function addIdAttribute(element: ElementNode, idAttribute: IdAttribute, id: string): { attribute: XmlAttribute; isDeclared: boolean } {
-    const { localName, namespaceUri, prefix } = typeof idAttribute === "string" ? { localName: idAttribute, namespaceUri: null } : idAttribute;
+/** Add an ID to an element. @returns the attribute, and the declaration of its namespace if that was added as well */
+function addIdAttribute(
+    element: ElementNode,
+    { localName, namespaceUri, prefix }: AddableAttribute,
+    id: string
+): { attribute: XmlAttribute; declarations: ElementNode["declarations"] } {
     const declared = element.declarations.length;
     const attribute = { localName, prefix: prefixToAdd(element, localName, namespaceUri, prefix), namespaceUri, value: id };
     element.attributes.push(attribute);
-    return { attribute, isDeclared: element.declarations.length === declared };
+    return { attribute, declarations: element.declarations.slice(declared) };
 }
 
 /** The namespace of a prefix at an element, without collecting all of the others. */
@@ -670,56 +802,102 @@ function prefixToAdd(element: ElementNode, localName: string, namespaceUri: stri
     return prefix;
 }
 
-/** Digests the references into the KeyInfo and Object elements of the new signature. */
+/**
+ * Digests the references into the KeyInfo and Object elements of the new signature, and checks that nothing in them makes a reference
+ * ambiguous, or has an ID of something else.
+ */
 class SignatureContentSigner extends TargetVisitor {
     readonly filter: EventFilter;
     private readonly signatureIndex: number;
-    /** The Ids of the elements of the signature, with the index of each one that is parsed here, and -1 for the others. */
+    /** The Ids of the elements of the signature, with their indices. */
     private readonly signatureIds = new Map<string, number>();
 
     /** @param signatureIndex index of the Signature element */
     constructor(signing: Signing, signatureIndex: number) {
         super(signing, false);
-        const { references, idAttributes, signatureValueId } = signing;
-        this.filter = filterFor(targetsOf(references), [...idAttributes, "Id"]);
+        const { references, idAttributes } = signing;
+        this.filter = filterFor(namesToFind(references), idAttributes);
         this.signatureIndex = signatureIndex;
-        this.addSignatureId(signatureValueId);
-        for (const { options } of references) {
-            this.addSignatureId(options.id);
-        }
+        // here, because the Signature itself isn't always reported
+        references.forEach(({ finder }) => finder?.enterPlaced(signatureIndex));
     }
 
     override startElement(element: ElementNode): void {
-        if (element.index > this.signatureIndex) {
-            super.startElement(element);
+        const { signing, signatureIndex } = this;
+        if (element.index < signatureIndex) {
+            return;
         }
-        if (element.index >= this.signatureIndex && element.namespaceUri === NAMESPACES.ds) {
-            this.addSignatureId(getAttribute(element, "Id"), element.index);
+        this.addSignatureIds(element, element.index);
+        idsOf(element, signing.idAttributes).forEach(id => signing.checkLocationId(id));
+        if (element.index === signatureIndex) {
+            // can't sign itself, and has no index among the signatures of the document
+            this.references.forEach(({ finder }) => finder?.checkStart(element));
+            return;
+        }
+        super.startElement(element);
+        for (const reference of signing.bySelector) {
+            // also by a path from above the signature, which isn't there yet
+            if (!reference.covers(element.index, false) && reference.finder!.isWithin(element)) {
+                reference.isAlsoInSignature = true;
+            }
         }
     }
 
-    /**
-     * Whether an element of the signature has the Id, other than the one that the reference is to. Its KeyInfo and Objects count as well: with
-     * `idAttributes` that don't have `Id`, nothing else notices one of them that has the ID of what is signed.
-     */
+    /** Whether an element of the signature has the Id, other than the one that the reference is to. */
     hasOther(id: string, reference: SignedReference): boolean {
         const index = this.signatureIds.get(id);
         return index !== undefined && !reference.covers(index, false);
     }
 
-    /** The schema declares these as IDs, whatever `idAttributes` are. */
-    private addSignatureId(id: string | undefined, index = -1): void {
-        if (id === undefined) {
-            return;
+    /** @param index for `hasOther`, if the element can be signed */
+    addSignatureIds(element: ElementNode, index = -1): void {
+        // without those of the document, only the elements of a signature have an ID
+        for (const id of idsOf(element, [])) {
+            if (this.signatureIds.has(id)) {
+                throw new XmlSignatureError(`Two elements of the signature can't have the same Id, "${id}"`);
+            }
+            this.signatureIds.set(id, index);
         }
-        if (this.signatureIds.has(id)) {
-            throw new XmlSignatureError(`Two elements of the signature can't have the same Id, "${id}"`);
-        }
-        this.signatureIds.set(id, index);
     }
 
     protected override addId(element: ElementNode): string {
-        throw new XmlSignatureError(`The element ${element.localName} in the signature has no ID to refer to it by`);
+        const message = `The element ${element.localName} in the signature has no ID to refer to it by`;
+        throw new XmlSignatureError(withIdHint(message, this.signing.idAttributes));
+    }
+}
+
+/** Looks through SignedInfo and SignatureValue, which can't be signed by a reference, but may make one ambiguous, or have an ID of something else. */
+class SignedInfoCheck implements XmlVisitor {
+    readonly filter: EventFilter;
+    /** All that a verifier with the same `idAttributes` takes for one, also if it isn't meant as an ID, like a `URI`. */
+    readonly ids = new Set<string>();
+    private readonly signing: Signing;
+    private readonly content: SignatureContentSigner;
+    private readonly signatureIndex: number;
+
+    /** @param signatureIndex index of the Signature element */
+    constructor(signing: Signing, content: SignatureContentSigner, signatureIndex: number) {
+        this.filter = filterFor(namesToFind(signing.bySelector), signing.idAttributes);
+        this.signing = signing;
+        this.content = content;
+        this.signatureIndex = signatureIndex;
+    }
+
+    startElement(element: ElementNode): void {
+        const { signing } = this;
+        if (element.index <= this.signatureIndex) {
+            return;
+        }
+        this.content.addSignatureIds(element);
+        for (const id of idsOf(element, signing.idAttributes)) {
+            signing.checkLocationId(id);
+            this.ids.add(id);
+        }
+        for (const reference of signing.bySelector) {
+            if (reference.finder!.isAt(element) || reference.finder!.isWithin(element)) {
+                reference.isAlsoInSignature = true;
+            }
+        }
     }
 }
 
@@ -732,6 +910,16 @@ export interface PreparedSignature<H, Result> {
     };
 }
 
+/** What identifies a certificate, as it is written. */
+function readFirst(certificate: Uint8Array) {
+    try {
+        const { issuer, subject, serialNumber, subjectKeyId } = readCertificateIds(certificate);
+        return { issuer: writeName(issuer), subject: writeName(subject), serialNumber, subjectKeyId };
+    } catch (error) {
+        throw new XmlSignatureError(`The first of keyInfo.certificates can't be read for keyInfo.x509Data: ${toError(error).message}`);
+    }
+}
+
 /** @internal Writes the elements of signatures. Holds no state of a single one. */
 export class SignatureBuilder {
     readonly signatureAlgorithm: string;
@@ -740,8 +928,11 @@ export class SignatureBuilder {
     /** The KeyValue and X509Data elements. */
     private readonly keyData: string;
 
-    /** @param options as they were read, which may also have the key */
-    constructor(options: SigningOptions<unknown>, algorithm: string, certificates: string[], keyValue?: JsonWebKey) {
+    /**
+     * @param options as they were read, which may also have the key
+     * @param certificates in DER
+     */
+    constructor(options: SigningOptions<unknown>, algorithm: string, certificates: readonly Uint8Array[], keyValue?: JsonWebKey) {
         const { prefix, signedInfo, idAttributes, allowDtd, keyInfo } = options;
         const limits = allLimits(options.limits);
         // without the key and the certificates, which aren't needed again
@@ -754,12 +945,44 @@ export class SignatureBuilder {
         // throws if it isn't a canonicalization
         canonicalizationMethod(this.canonicalizationAlgorithm);
         checkAddedAttributes(idAttributes ?? [], allowDtd);
-        if (certificates.length > limits.maxCertificates) {
-            throw new XmlSignatureError(`KeyInfo can't have more than ${limits.maxCertificates} certificates`);
+        this.keyData = (keyValue ? writeKeyValue(keyValue, this.element.bind(this)) : "") + this.x509Data(certificates, keyInfo?.x509Data);
+    }
+
+    private x509Data(certificates: readonly Uint8Array[], items?: readonly X509DataItem[]): string {
+        if (items && (items.length === 0 || certificates.length === 0)) {
+            throw new XmlSignatureError("keyInfo.x509Data needs something to write, and the keyInfo.certificates that it is about");
         }
-        const x509 = certificates.map(value => this.element("X509Certificate", {}, value));
-        this.keyData =
-            (keyValue ? writeKeyValue(keyValue, this.element.bind(this)) : "") + (x509.length > 0 ? this.element("X509Data", {}, x509.join("")) : "");
+        // otherwise there could be more of them than a verifier with the same limits accepts
+        if (items && new Set(items).size < items.length) {
+            throw new XmlSignatureError("keyInfo.x509Data has the same item twice");
+        }
+        if (certificates.length === 0) {
+            return "";
+        }
+        const first = () => readFirst(certificates[0]);
+        const write = {
+            certificate: () => {
+                const { maxCertificates } = this.options.limits;
+                if (certificates.length > maxCertificates) {
+                    throw new XmlSignatureError(`KeyInfo can't have more than ${maxCertificates} certificates`);
+                }
+                return certificates.map(certificate => this.element("X509Certificate", {}, base64(certificate))).join("");
+            },
+            issuerSerial: () => {
+                const { issuer, serialNumber } = first();
+                const content = this.element("X509IssuerName", {}, escapeText(issuer)) + this.element("X509SerialNumber", {}, serialNumber);
+                return this.element("X509IssuerSerial", {}, content);
+            },
+            subjectKeyId: () => {
+                const { subjectKeyId } = first();
+                if (!subjectKeyId) {
+                    throw new XmlSignatureError("The first of keyInfo.certificates has no SubjectKeyIdentifier for keyInfo.x509Data");
+                }
+                return this.element("X509SKI", {}, base64(subjectKeyId));
+            },
+            subjectName: () => this.element("X509SubjectName", {}, escapeText(first().subject))
+        } satisfies Record<X509DataItem, () => string>;
+        return this.element("X509Data", {}, (items ?? ["certificate"]).map(item => write[item]()).join(""));
     }
 
     /** Parse once. The caller supplies the digests, then signs the canonical SignedInfo. */
@@ -788,9 +1011,8 @@ export class SignatureBuilder {
         return { hashes, signedInfo };
     }
 
-    /** The KeyInfo and Object elements. */
-    content({ keyInfo, objects = [] }: SignatureOptions): string {
-        return this.keyInfo(keyInfo) + objects.map(object => this.object(object)).join("");
+    objects(objects: SignatureOptions["objects"] = []): string {
+        return objects.map(object => this.object(object)).join("");
     }
 
     /**
@@ -871,7 +1093,7 @@ export class SignatureBuilder {
         return writeElement(`${own}:XPath`, { [`xmlns:${own}`]: NAMESPACES.xpathFilter, Filter: "subtract", ...declarations }, escapeText(xpath));
     }
 
-    private keyInfo(keyInfo: SignatureOptions["keyInfo"]): string {
+    keyInfo(keyInfo: SignatureOptions["keyInfo"]): string {
         if (!keyInfo && !this.options.keyInfo) {
             return "";
         }

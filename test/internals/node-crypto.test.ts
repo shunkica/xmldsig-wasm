@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 import { DIGEST, SIGNATURE, signXml } from "../../src/index.ts";
-import { rootReferences as references, secret, signerCertificate, signerKey, verify } from "../support/helpers.ts";
+import { rootReferences as references, secret, signerCertificate, signerKey, verify, idAttributes } from "../support/helpers.ts";
 
 // replaces functions of node:crypto for the whole process, so no other test may run at the same time
 test("uses traditional Node hash names for reference digests, signatures and HMACs", context => {
@@ -14,7 +14,7 @@ test("uses traditional Node hash names for reference digests, signatures and HMA
     const verifying = context.mock.method(crypto, "verify");
     syncBuiltinESMExports();
     try {
-        const options = { references: references.map(reference => ({ ...reference, digestAlgorithm: DIGEST.SHA512 })) };
+        const options = { references: references.map(reference => ({ ...reference, digestAlgorithm: DIGEST.SHA512 })), idAttributes };
         const rsa = signXml("<r/>", { ...options, privateKey: signerKey });
         assert.deepEqual(verify(rsa, { publicKey: signerCertificate }), ["r"]);
         const mac = signXml("<r/>", { ...options, secret, signatureAlgorithm: SIGNATURE.HMAC_SHA1 });

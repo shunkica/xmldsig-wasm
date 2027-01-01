@@ -5,8 +5,8 @@ export type XmlSignatureErrorCode =
     /** Several signatures could be meant, so the option `signature` has to say which. */
     | "SEVERAL_SIGNATURES"
     /**
-     * It has something that is only accepted with an option such as `allowSha1`, `allowRsa1024`, `allowDtd`, `allowXPath` or `allowMissingUri`, or is
-     * larger than `limits.maxSize`.
+     * It has something that is only accepted with an option such as `allowSha1`, `allowRsa1024`, `allowDtd` or `allowXPath`, or for a Reference
+     * without a URI, `references`. Or it is larger than `limits.maxSize`.
      */
     | "NOT_ALLOWED"
     /** What a reference covers was changed after it was signed. */
@@ -21,8 +21,8 @@ export type XmlSignatureErrorCode =
      */
     | "CERTIFICATE_PERIOD"
     /**
-     * The signature doesn't cover what it has to. From `requireSigned`, it is valid. In a result, it doesn't cover all of `externalContent`, and
-     * nothing else has been checked.
+     * The signature doesn't cover what it has to. From `requireSigned`, it is valid. In a result, it doesn't cover all of `externalContent` or
+     * `references`, and nothing else has been checked.
      */
     | "NOT_SIGNED";
 

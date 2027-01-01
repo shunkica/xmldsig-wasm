@@ -18,7 +18,8 @@ import {
     soapOptions,
     streamOf,
     trusted,
-    withoutSignature
+    withoutSignature,
+    idAttributes
 } from "../support/helpers.ts";
 import { trusts } from "../support/issuing.ts";
 import {
@@ -38,7 +39,13 @@ const MISMATCH = "The signature value doesn't match SignedInfo and the key";
 
 /** Only signs an element, so that security tokens can be added anywhere. */
 const signElement = (keyInfo: string, before = "", after = "") =>
-    signXml('<r><a Id="a"/></r>', { privateKey: signerKey, references: [{ target: { id: "a" } }], keyInfo: { xml: keyInfo } })
+    signXml('<r><a Id="a"/></r>', {
+        privateKey: signerKey,
+        references: [{ target: { id: "a" } }],
+        keyInfo: { xml: keyInfo },
+        idAttributes,
+        limits: { maxCertificates: 21 }
+    })
         .replace("<a ", `${before}<a `)
         .replace("</r>", `${after}</r>`);
 
@@ -104,7 +111,7 @@ describe("SecurityTokenReference (7.1)", () => {
             );
             assert.deepEqual((await decide(signed, trusts(ca))).outcome, VALID, xml);
             assert.equal((await decide(signed, trusts(otherCertificate))).outcome, "The signing certificate is not trusted", xml);
-            const result = verifyXml(signed, { key: { acceptAnyCertificate: true } });
+            const result = verifyXml(signed, { key: { acceptAnyCertificate: true }, idAttributes });
             assert.ok(result.valid && result.unverifiedCertificate?.raw.equals(signer.raw), xml);
         }
     });
@@ -278,7 +285,7 @@ describe("security tokens next to other certificates", () => {
             [forged, signer]
         ]) {
             const signed = signElement(x509Data(own) + referenceToToken("t"), securityToken(inToken));
-            const result = verifyXml(signed, { key: { trustedCertificates: [signer, forged] } });
+            const result = verifyXml(signed, { key: { trustedCertificates: [signer, forged] }, idAttributes });
             assert.ok(result.valid && result.certificate?.raw.equals(own.raw));
         }
     });
@@ -307,8 +314,8 @@ describe("a KeyValue next to a SecurityTokenReference", () => {
 
     test("uses the KeyValue if the SecurityTokenReference leads to no certificate", async () => {
         const hint = /^wsse:SecurityTokenReference has neither a certificate nor a Reference to one; .* findKey/;
-        for (const [xml, message] of [
-            [tokenReference(keyIdentifier("ThumbprintSHA1", "AAAA")), hint],
+        for (const [xml, message, withCertificates = message] of [
+            [tokenReference(keyIdentifier("ThumbprintSHA1", "AAAA")), hint, /^None of the trustedCertificates has the hash/],
             [tokenReference("<wsse:KeyIdentifier>AAAA</wsse:KeyIdentifier>"), hint],
             [
                 tokenReference('<wsse:Reference URI="http://example.com/token"/>'),
@@ -319,9 +326,8 @@ describe("a KeyValue next to a SecurityTokenReference", () => {
             const signed = signElement(rsaKeyValue(signer) + xml);
             assert.deepEqual((await decide(signed, trustedKeys)).outcome, VALID, xml);
             assert.equal((await decide(signed, { trustedKeys: [otherCertificate.toString()] })).outcome, "The signing key is not trusted", xml);
-            for (const key of [trustedKeys, trusts(signer)]) {
-                assert.match(String((await decide(signElement(xml), key)).outcome), message);
-            }
+            assert.match(String((await decide(signElement(xml), trustedKeys)).outcome), message);
+            assert.match(String((await decide(signElement(xml), trusts(signer))).outcome), withCertificates);
         }
     });
 
