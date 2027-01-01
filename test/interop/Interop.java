@@ -182,7 +182,8 @@ public class Interop {
             }
             List<Node> nodes = new ArrayList<>();
             addNodes(document.getElementsByTagNameNS("*", uri == null ? "Document" : "AppHdr").item(0), nodes);
-            return new NodeSetData<Node>() {
+            // without <Node>, because it has no type parameter in Java 8
+            return new NodeSetData() {
                 @Override
                 public Iterator<Node> iterator() {
                     return nodes.iterator();

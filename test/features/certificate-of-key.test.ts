@@ -104,7 +104,7 @@ describe("the certificates in keyInfo", () => {
 
     test("can have keys that no signature can be made with, next to the one that signs", async () => {
         const ed25519 = generateKeyPairSync("ed25519").publicKey as KeyObject;
-        for (const key of [UNKNOWN_KEY, SM2_KEY, ed25519, rsaKey("rsa", 5000)]) {
+        for (const key of [UNKNOWN_KEY, SM2_KEY, ed25519, rsaKey("rsa", 1024)]) {
             const certificate = certificateWith(key);
             for (const pem of [signerKey, ecKey]) {
                 for (const certificates of [[certificate], [certificate, other], [other, certificate]]) {
