@@ -1,5 +1,6 @@
 // When options are read, and how: later changes of them have no effect, and they don't have to be plain objects.
 import assert from "node:assert/strict";
+import { X509Certificate } from "node:crypto";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
 import {
@@ -15,7 +16,9 @@ import {
     verifyXmlAsync,
     verifyXmlStream
 } from "../../src/index.ts";
-import type { KnownKey, ListOptions, SignatureOptions, SignerOptions, SignOptions, VerifyOptions } from "../../src/index.ts";
+import type { KnownKey, ListOptions, SignatureOptions, SignerOptions, SignOptions, VerifyOptions, VerifyResult } from "../../src/index.ts";
+import { readCertificateIds } from "../../src/x509.ts";
+import { serialOf } from "../support/certificate.ts";
 import { documents, split } from "../support/documents.ts";
 import { pool } from "../support/everywhere.ts";
 import {
@@ -28,6 +31,7 @@ import {
     readAll,
     rootReferences,
     secret,
+    sha256,
     signerCertificate,
     signerKey,
     signStream,
@@ -35,6 +39,7 @@ import {
     idAttributes
 } from "../support/helpers.ts";
 import { signedWithCertificate, trusts } from "../support/issuing.ts";
+import { digest, issuerSerial, signedWithKeyInfo, ski } from "../support/key-info.ts";
 
 describe("options of a function", () => {
     test("signing a stream takes the options as they are when it is called, not when the result is read", async () => {
@@ -168,6 +173,63 @@ describe("options of a Signer or a Verifier", () => {
         assert.deepEqual(outcome(hmac.verifier.verifyXml(hmac.signer.signXml(documents[2], { references: rootReferences }))), ["r"]);
     });
 
+    // it is always the same Buffer, so whoever has the certificate can change it
+    test("nothing depends on the raw of an X509Certificate", async () => {
+        const { raw } = signerCertificate;
+        const original = raw.toString("base64");
+        const identified = [
+            issuerSerial(serialOf(signerCertificate)),
+            ski(readCertificateIds(raw).subjectKeyId!),
+            digest(DIGEST.SHA256, sha256(raw))
+        ].map(signedWithKeyInfo);
+        for (const xml of [...identified, signedWithCertificate(signerCertificate)]) {
+            const certificate = new X509Certificate(raw);
+            const key = { trustedCertificates: [certificate] };
+            const verifier = new Verifier({ key, idAttributes });
+            certificate.raw.fill(0);
+            const hasOriginal = (result: VerifyResult<unknown>) => result.valid && result.certificate!.raw.toString("base64") === original;
+            for (const verify of [
+                () => verifier.verifyXml(xml),
+                () => verifier.verifyXmlAsync(xml),
+                () => verifier.verifyXmlStream(streamOf(xml)),
+                () => new Verifier({ key, idAttributes }).verifyXml(xml)
+            ]) {
+                const result = await verify();
+                assert.deepEqual(outcome(result), ["r"]);
+                assert.ok(hasOriginal(result));
+            }
+            assert.ok(hasOriginal(verifyXml(xml, { key: { publicKey: certificate }, idAttributes })));
+
+            const ofPem = new Verifier({ key: trusts(signerCertificate), idAttributes });
+            for (let i = 0; i < 2; i++) {
+                const result = ofPem.verifyXml(xml);
+                assert.ok(result.valid);
+                // also if somebody has changed that of an earlier result
+                assert.ok(hasOriginal(result));
+                result.certificate!.raw.fill(0);
+            }
+        }
+
+        const certificate = new X509Certificate(raw);
+        const signer = new Signer({ privateKey: signerKey, keyInfo: { certificates: [certificate] }, idAttributes });
+        certificate.raw.fill(0);
+        assert.equal(signer.signXml(documents[2], { references: rootReferences }), signXml(documents[2], enveloped));
+        // also if it was changed before that
+        assert.equal(signXml(documents[2], { ...enveloped, keyInfo: { certificates: [certificate] } }), signXml(documents[2], enveloped));
+    });
+
+    test("an X509Certificate can have a toString of its own", () => {
+        class Named extends X509Certificate {
+            override toString(): string {
+                return `Certificate of ${this.subject}`;
+            }
+        }
+        const certificate = new Named(signerCertificate.raw);
+        const xml = signXml("<r/>", { ...enveloped, keyInfo: { certificates: [certificate] } });
+        assert.ok(xml.includes(signerCertificate.raw.toString("base64").slice(0, 60)));
+        assert.deepEqual(outcome(verifyXml(xml, { key: { trustedCertificates: [certificate] }, idAttributes })), ["r"]);
+    });
+
     test("a Signer and a Verifier read all of their other options only when they are created", async () => {
         const idAttributes = [{ localName: "Key", namespaceUri: null }];
         const signedInfo = { inclusiveNamespaces: ["p"] };
@@ -286,6 +348,15 @@ describe("options that aren't plain objects", () => {
             await verifyXmlStream(streamOf(signed), verifyOptions)
         ]) {
             assert.deepEqual(outcome(result), ["r"]);
+        }
+    });
+
+    test("takes proxies whose prototypes never end", () => {
+        const options = { secret, references: rootReferences, idAttributes };
+        const cyclic: typeof options = new Proxy(options, { getPrototypeOf: () => cyclic });
+        const endless = (): typeof options => new Proxy(options, { getPrototypeOf: endless });
+        for (const proxy of [cyclic, endless()]) {
+            assert.equal(signXml('<r Id="r"/>', proxy), signXml('<r Id="r"/>', options));
         }
     });
 

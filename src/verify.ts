@@ -283,7 +283,8 @@ function readSignature<H extends Hash>(finder: SignatureFinder, options: Options
         createVerifier: () => createVerifier(references),
         createContentVerifier(index: number, consume?: Consumer) {
             const { hashes, add } = collectHashes(createHash);
-            const [reference] = createReferences([elements[index]], element, new Budget(limits), options, add, consume);
+            // reading the reference was counted before, in the budget of the document
+            const [reference] = createReferences([elements[index]], element, new Budget({ ...limits, budget: false }), options, add, consume);
             const check = (digest: Uint8Array) => void reference.result(digest);
             return { verifier: createVerifier([reference]), hash: hashes[0], check };
         }

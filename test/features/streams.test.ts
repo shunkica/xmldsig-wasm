@@ -314,4 +314,37 @@ describe("closing the stream", () => {
         await assert.rejects(signXmlStream(observed, withoutKeyInfo).next(), XmlParseError);
         assert.equal(cancelled, 1);
     });
+
+    test("doesn't keep a web stream locked", async () => {
+        const failure = new Error("connection lost");
+        const opened: ReadableStream<Uint8Array>[] = [];
+        const start: XmlStream = () => {
+            const chunks = ["<r>", "<a/>"];
+            const stream = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                    const chunk = chunks.shift();
+                    if (chunk === undefined) {
+                        controller.error(failure);
+                    } else {
+                        controller.enqueue(Buffer.from(chunk));
+                    }
+                }
+            });
+            opened.push(stream);
+            return stream;
+        };
+        const complete: XmlStream = () => {
+            const stream = new Blob(["<r/>"]).stream();
+            opened.push(stream);
+            return stream;
+        };
+        await assert.rejects(signXmlStream(start, withoutKeyInfo).next(), failure);
+        await assert.rejects(pool.signXmlStream(start, withoutKeyInfo).next(), failure);
+        await assert.rejects(verifyXmlStream(start, { key, idAttributes }), failure);
+        await assert.rejects(pool.verifyXmlStream(start, { key, idAttributes }), failure);
+        assert.equal(opened.length, 4);
+        assert.equal((await verifyXmlStream(complete, { key, idAttributes })).valid, false);
+        assert.ok(opened.length > 4);
+        assert.ok(opened.every(({ locked }) => !locked));
+    });
 });

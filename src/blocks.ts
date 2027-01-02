@@ -22,7 +22,7 @@ export async function sendBlocks(chunks: AsyncIterable<Uint8Array> | Iterable<Ui
         wake();
     });
     try {
-        for await (const block of blocksOf(chunks)) {
+        for await (const block of blocksOf(chunks, () => isClosed)) {
             while (credit === 0 && !isClosed) {
                 await new Promise<void>(resolve => (wake = resolve));
             }
@@ -65,10 +65,13 @@ export async function* receiveBlocks(port: MessagePort): AsyncGenerator<Buffer> 
 }
 
 /** Copy chunks of any size into blocks that can be transferred to another thread. */
-async function* blocksOf(chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): AsyncGenerator<Uint8Array<ArrayBuffer>> {
+async function* blocksOf(chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, isClosed: () => boolean): AsyncGenerator<Uint8Array<ArrayBuffer>> {
     let block = new Uint8Array(BLOCK_SIZE);
     let length = 0;
     for await (const chunk of chunks) {
+        if (isClosed()) {
+            return;
+        }
         checkChunk(chunk);
         for (let offset = 0; offset < chunk.length;) {
             const part = chunk.subarray(offset, offset + BLOCK_SIZE - length);

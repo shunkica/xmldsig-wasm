@@ -1,7 +1,7 @@
 // What java.test.ts and xmlsec.test.ts sign here, and give to other implementations.
 import { generateKeyPairSync } from "node:crypto";
 import { CANONICALIZATION, DIGEST, NAMESPACES, SIGNATURE, signXml, TRANSFORM } from "../../src/index.ts";
-import type { ReferenceOptions, SignatureUri, SignOptions } from "../../src/index.ts";
+import type { ReferenceOptions, SignOptions } from "../../src/index.ts";
 import { idAttributes, privateKey, secret, SOAP, soapOptions, UBL, xadesOptions } from "../support/helpers.ts";
 
 const { C14N, EXCLUSIVE_C14N } = CANONICALIZATION;
@@ -98,9 +98,8 @@ export function randomSignings(nestsXml = false): Map<string, Signing> {
 export function commonSignings(): Map<string, Signing> {
     const signings = new Map<string, Signing>();
     const add = (name: string, options: Signing["options"], more: Omit<Signing, "options"> = {}) => signings.set(name, { options, ...more });
-    for (const signatureAlgorithm of Object.values(SIGNATURE).filter(uri => !uri.endsWith("sha1")) as Exclude<
-        SignatureUri,
-        typeof SIGNATURE.DSA_SHA1
+    for (const signatureAlgorithm of Object.values(SIGNATURE).filter(uri => !uri.endsWith("sha1")) as NonNullable<
+        Signing["options"]["signatureAlgorithm"]
     >[]) {
         for (const key of keyNames) {
             if (signatureAlgorithm.includes("hmac") === (key === "hmac") && signatureAlgorithm.includes("ecdsa") === key.startsWith("P-")) {

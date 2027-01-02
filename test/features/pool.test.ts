@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createSecretKey } from "node:crypto";
+import { open } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -325,6 +327,159 @@ describe("the workers of a pool", () => {
                 await until(() => state.closed === state.opened);
                 assert.ok(state.opened > 0 && state.closed === state.opened, JSON.stringify(state));
             }
+        });
+    });
+
+    test("closes a stream that waits for data which nobody needs any more", { timeout: 10_000 }, async () => {
+        const malformed = Buffer.from(`<r></a>${" ".repeat(300_000)}`);
+        const large = Buffer.from(documentOf(1, 1_000_000));
+        /** Streams that end if they are complete, and otherwise wait after this. */
+        const stalling = (content: Buffer, completePasses: number) => {
+            const nodeStreams: Readable[] = [];
+            const cancelled: boolean[] = [];
+            const isComplete = (pass: number) => pass < completePasses;
+            const ofNode: XmlStream = () => {
+                const stream = new Readable({ read() {} });
+                stream.push(content);
+                if (isComplete(nodeStreams.length)) {
+                    stream.push(null);
+                }
+                nodeStreams.push(stream);
+                return stream;
+            };
+            const ofWeb: XmlStream = () => {
+                const pass = cancelled.push(isComplete(cancelled.length)) - 1;
+                return new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(new Uint8Array(content));
+                        if (isComplete(pass)) {
+                            controller.close();
+                        }
+                    },
+                    cancel() {
+                        cancelled[pass] = true;
+                    }
+                });
+            };
+            return [
+                [ofNode, () => nodeStreams.length > completePasses && nodeStreams.every(({ destroyed }) => destroyed)],
+                [ofWeb, () => cancelled.length > completePasses && cancelled.every(Boolean)]
+            ] as const;
+        };
+        await withPool(async pool => {
+            for (const [stream, isClosed] of stalling(malformed, 0)) {
+                assert.equal((await pool.verifyXmlStream(stream, { key })).valid, false);
+                await until(isClosed);
+                assert.ok(isClosed());
+            }
+            for (const [stream, isClosed] of stalling(large, 1)) {
+                for await (const chunk of pool.signXmlStream(stream, withoutKeyInfo)) {
+                    assert.ok(chunk.length > 0);
+                    break;
+                }
+                await until(isClosed);
+                assert.ok(isClosed());
+            }
+            // only opened when it isn't needed any more
+            for (const [stream, isClosed] of stalling(large, 0)) {
+                const late: XmlStream = async () => {
+                    await [...workersOf(pool)][0].terminate();
+                    await sleep(20);
+                    return stream();
+                };
+                await assert.rejects(pool.verifyXmlStream(late, { key }), /The worker has stopped/);
+                await until(isClosed);
+                assert.ok(isClosed());
+            }
+        });
+    });
+
+    test("leaves a file open that was read to its end", { timeout: 10_000 }, async () => {
+        const file = await open(new URL("../fixtures/interop-c14n.xml", import.meta.url));
+        try {
+            const streams: Readable[] = [];
+            const stream: XmlStream = () => {
+                const opened = file.createReadStream({ start: 0, autoClose: false });
+                streams.push(opened);
+                return opened;
+            };
+            await withPool(async pool => {
+                const options = { privateKey, references: [{ target: "document", transforms: [ENVELOPED_SIGNATURE] }] } satisfies SignOptions;
+                const expected = signXml(fixture("interop-c14n.xml"), options);
+                assert.equal(await readAll(pool.signXmlStream(stream, options)), expected);
+            });
+            await sleep(20);
+            assert.deepEqual(
+                streams.map(({ destroyed }) => destroyed),
+                [false, false]
+            );
+            assert.ok((await file.stat()).size > 0);
+        } finally {
+            await file.close();
+        }
+    });
+
+    test("only closes what is a stream, and ignores if that fails", { timeout: 10_000 }, async () => {
+        const malformed = Buffer.from(`<r></a>${" ".repeat(300_000)}`);
+        let destroyed = 0;
+        const iterable = (destroy: unknown) => () => ({
+            destroy,
+            async *[Symbol.asyncIterator]() {
+                yield malformed;
+                await sleep(20);
+                yield Buffer.from(" ");
+            }
+        });
+        class Undestroyable extends Readable {
+            override _read(): void {}
+            override destroy(): this {
+                destroyed++;
+                throw new Error("can't be destroyed");
+            }
+        }
+        const stalled = () => {
+            const stream = new Undestroyable();
+            stream.push(malformed);
+            return stream;
+        };
+        const counted = iterable(() => destroyed++);
+        await withPool(async pool => {
+            for (const stream of [iterable(true), counted]) {
+                const result = await pool.verifyXmlStream(stream, { key });
+                assert.ok(!result.valid && result.error instanceof XmlParseError);
+            }
+            // an error that nobody catches would also fail the test
+            await sleep(50);
+            assert.equal(destroyed, 0);
+            const result = await pool.verifyXmlStream(stalled, { key });
+            assert.ok(!result.valid && result.error instanceof XmlParseError);
+            await until(() => destroyed > 0);
+            assert.ok(destroyed > 0);
+        });
+    });
+
+    test("reads no more than the next chunk of a generator that nobody needs any more", { timeout: 10_000 }, async () => {
+        await withPool(async pool => {
+            let proceed = () => {};
+            const waiting = new Promise<void>(resolve => (proceed = resolve));
+            let [read, isClosed] = [0, false];
+            const slow: XmlStream = async function* () {
+                try {
+                    yield Buffer.from(`<r></a>${" ".repeat(300_000)}`);
+                    await waiting;
+                    for (; read < 1000; read++) {
+                        yield Buffer.from(" ");
+                    }
+                } finally {
+                    isClosed = true;
+                }
+            };
+            assert.equal((await pool.verifyXmlStream(slow, { key })).valid, false);
+            await sleep(20);
+            proceed();
+            await until(() => isClosed);
+            assert.ok(isClosed);
+            assert.equal(read, 0);
         });
     });
 

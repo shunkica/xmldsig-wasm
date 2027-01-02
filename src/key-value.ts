@@ -46,14 +46,35 @@ export function integerContent(fragment: Fragment): Uint8Array {
     return digits;
 }
 
-/** The key in the SubjectPublicKeyInfo of one for RSA, without what it is restricted to if it is only for RSASSA-PSS. */
+/**
+ * The key in the SubjectPublicKeyInfo of one for RSA, without what it is restricted to if it is only for RSASSA-PSS. Throws if a number in it is
+ * too large.
+ */
 export function rsaKeyIn(spki: Uint8Array<ArrayBuffer>): PublicJwk {
     const fields = new DerSequence(spki).enter();
     fields.take(0x30);
     // the BIT STRING begins with the number of unused bits
     const numbers = new DerSequence(fields.take(0x03).subarray(1)).enter();
-    const [n, e] = [numbers.take(0x02), numbers.take(0x02)].map(number => base64Url(withoutZeros(number)));
+    const [n, e] = [numbers.take(0x02), numbers.take(0x02)].map(number => {
+        const digits = withoutZeros(number);
+        if (digits.length > MAX_INTEGER) {
+            throw new TypeError("it is too large");
+        }
+        return base64Url(digits);
+    });
     return { kty: "RSA", n, e };
+}
+
+/**
+ * Throws if a number in the SubjectPublicKeyInfo of an RSA key is too large. Call before node:crypto is asked for the details of the key, or Web
+ * Crypto imports it: that takes more than quadratic time for a long exponent, and Node.js 24 and 26.12 leave an error in OpenSSL if a number has
+ * more than 2048 bytes, which the next createPrivateKey() throws.
+ */
+export function checkRsaKey(spki: Uint8Array<ArrayBuffer>): void {
+    // a shorter one can't have such a number
+    if (spki.length > MAX_INTEGER) {
+        rsaKeyIn(spki);
+    }
 }
 
 /** Read the public JWK, or undefined for a DSAKeyValue. */

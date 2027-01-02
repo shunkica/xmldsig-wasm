@@ -135,7 +135,9 @@ const keyTools: KeyTools<VerificationKey, WebCertificate> = {
     },
     rsaBits: async key => ((await key.load())?.algorithm as Partial<RsaKeyAlgorithm> | undefined)?.modulusLength,
     isSignedBy: async (certificate, key) => isIssuedBy(await signatureOf(certificate), key),
-    hash: async (name, { raw }) => new Uint8Array(await crypto.subtle.digest(name, raw))
+    // a copy of what was given, and results have copies of it
+    der: ({ raw }) => raw,
+    hash: async (name, data) => new Uint8Array(await crypto.subtle.digest(name, data))
 };
 
 type Prepared = DocumentVerification<WebHash>;

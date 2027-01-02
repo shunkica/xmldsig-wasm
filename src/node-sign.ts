@@ -3,8 +3,8 @@ import { toCertificates } from "./certificates.ts";
 import type { CertificateInput } from "./certificates.ts";
 import { XmlSignatureError } from "./errors.ts";
 import { checkSigningKey, signExternally } from "./external-key.ts";
-import type { ExternalKey as GenericExternalKey } from "./external-key.ts";
-import { belongsTo, toPrivateKey, toPublicKey, toSecretKey } from "./keys.ts";
+import type { ExternalKey as GenericExternalKey, NotExternal } from "./external-key.ts";
+import { belongsTo, checkedKey, derOf, toPrivateKey, toPublicKey, toSecretKey } from "./keys.ts";
 import type { PrivateKeyInput, PublicKeyInput, SecretInput } from "./keys.ts";
 import { asBuffer } from "./node-bytes.ts";
 import { checkSigningAlgorithm, coordinateSize, createSignature, defaultSignatureAlgorithm, isSignatureValid, nodeHash } from "./node-crypto.ts";
@@ -16,9 +16,9 @@ import type { XmlStream } from "./stream.ts";
 
 export type SigningKey =
     /** An RSA key of at least 2048 bits, which can be one for RSASSA-PSS, or an EC key. */
-    | { privateKey: PrivateKeyInput }
+    | ({ privateKey: PrivateKeyInput } & NotExternal)
     /** For HMAC. Whoever can verify the signature can also make one. */
-    | { secret: SecretInput };
+    | ({ secret: SecretInput } & NotExternal);
 
 /** A private key that only something else can use, such as a smart card, an HSM or a cloud service. */
 export type ExternalKey = GenericExternalKey<PublicKeyInput>;
@@ -84,7 +84,7 @@ export class Signer {
         this.builder = new SignatureBuilder(
             options,
             options.signatureAlgorithm ?? defaultSignatureAlgorithm(this.key),
-            certificates.map(({ raw }) => raw),
+            certificates.map(derOf),
             keyValue ? toPublicKey(this.key).export({ format: "jwk" }) : undefined
         );
         // now, so that a key that can't sign is an error before a document is read, or the function of an external key is called
@@ -147,5 +147,5 @@ function readSigningKey(options: SigningKey | ExternalKey): KeyObject {
     if (privateKey !== undefined) {
         return useOption("privateKey", privateKey, toPrivateKey);
     }
-    return useOption("publicKey", publicKey!, toPublicKey);
+    return useOption("publicKey", publicKey!, input => checkedKey(toPublicKey(input)));
 }

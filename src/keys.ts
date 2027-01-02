@@ -1,9 +1,9 @@
 import { createPrivateKey, createPublicKey, createSecretKey, KeyObject, X509Certificate } from "node:crypto";
-import { hasCertificate } from "./bytes.ts";
+import { decodeBase64, hasCertificate } from "./bytes.ts";
 import { readPem, toCertificates } from "./certificates.ts";
 import type { CertificateInput } from "./certificates.ts";
 import type { KeyOptions, KeyOptionsOrLookup } from "./key-info.ts";
-import { rsaKeyIn } from "./key-value.ts";
+import { checkRsaKey, rsaKeyIn } from "./key-value.ts";
 import { isSignatureValid, keyProblem, nodeHash } from "./node-crypto.ts";
 import { readPublicKey } from "./node-key-value.ts";
 import type { KeyReaders, KeyTools } from "./trust.ts";
@@ -26,7 +26,8 @@ export type KeySource = KeyOptionsOrLookup<KnownKey>;
 export const keyReaders: KeyReaders<KeyObject, X509Certificate, PublicKeyInput, SecretInput, CertificateInput> = {
     readPublicKey(input) {
         const certificate = certificateOf(input);
-        return certificate ? { key: certificate.publicKey, certificate } : { key: toPublicKey(input) };
+        // findKey can return a certificate from KeyInfo
+        return certificate ? { key: checkedKey(certificate.publicKey), certificate } : { key: checkedKey(toPublicKey(input)) };
     },
     readTrustedKeys: toPublicKeys,
     readSecret: toSecretKey,
@@ -35,18 +36,40 @@ export const keyReaders: KeyReaders<KeyObject, X509Certificate, PublicKeyInput, 
 
 export const keyTools: KeyTools<KeyObject, X509Certificate> = {
     parseCertificate: bytes => new X509Certificate(bytes),
-    keyOf: certificate => boundedKey(certificate.publicKey),
+    keyOf: certificate => checkedKey(certificate.publicKey),
     readKeyValue: readPublicKey,
     verify: (method, key, data, signature) => keyProblem(method.algorithm, key) ?? isSignatureValid(method, key, data, signature),
-    // equals() leaves an error in OpenSSL for a key of another type, and the next createPrivateKey() would throw it
-    isSameKey: (key, trusted) => trusted.asymmetricKeyType === key.asymmetricKeyType && trusted.equals(key),
+    isSameKey: (key, trusted) => isSameKey(key, trusted),
     // every RSA key has a modulusLength; without one, it would be rejected as too small
     /* node:coverage ignore next 2 */
     rsaBits: ({ asymmetricKeyType, asymmetricKeyDetails }) =>
         asymmetricKeyType?.startsWith("rsa") ? (asymmetricKeyDetails?.modulusLength ?? 0) : undefined,
     isSignedBy: (certificate, key) => certificate.verify(key),
-    hash: (name, { raw }) => nodeHash(name).update(raw).digest()
+    der: derOf,
+    hash: (name, data) => nodeHash(name).update(data).digest()
 };
+
+/** Cache of the certificates in DER, because encoding one takes longer than comparing it. */
+const encoded = new WeakMap<X509Certificate, Uint8Array<ArrayBuffer>>();
+
+/**
+ * A certificate in DER. Not its `raw`, which is always the same Buffer: whoever has the certificate, also from a result, can change that. Nor
+ * its own toString(), which a subclass can have for something else.
+ */
+export function derOf(certificate: X509Certificate): Uint8Array<ArrayBuffer> {
+    let der = encoded.get(certificate);
+    if (!der) {
+        der = decodeBase64(X509Certificate.prototype.toString.call(certificate).replace(/-----[A-Z ]+-----/g, ""));
+        encoded.set(certificate, der);
+    }
+    return der;
+}
+
+/** For a result: the certificate, or a new one if its `raw` was changed, which then wouldn't be what was verified. */
+export function withOriginalBytes(certificate: X509Certificate): X509Certificate {
+    const der = derOf(certificate);
+    return certificate.raw.equals(der) ? certificate : new X509Certificate(der);
+}
 
 /**
  * The certificate that was given as a public key, if it is one. If PEM has both a certificate and a key, only the certificate counts. Throws
@@ -85,23 +108,36 @@ export function toPublicKey(input: PublicKeyInput): KeyObject {
 /** The keys of all certificates in PEM, so that none of a bundle is left out, or the only key of anything else. */
 function toPublicKeys(input: PublicKeyInput): KeyObject[] {
     const pem = input instanceof KeyObject || input instanceof X509Certificate ? undefined : readPem(input);
-    return pem !== undefined && hasCertificate(pem) ? toCertificates(pem).map(({ publicKey }) => publicKey) : [toPublicKey(input)];
+    const keys = pem !== undefined && hasCertificate(pem) ? toCertificates(pem).map(({ publicKey }) => publicKey) : [toPublicKey(input)];
+    return keys.map(checkedKey);
 }
+
+/**
+ * Whether two public keys are the same. Both have to be checked. equals() leaves an error in OpenSSL for keys of different types, or if only one
+ * of them is on a curve that has a name, and the next createPrivateKey() would throw it.
+ */
+function isSameKey(key: KeyObject, other: KeyObject): boolean {
+    const type = key.asymmetricKeyType;
+    return type === other.asymmetricKeyType && (type !== "ec" || curveOf(key) === curveOf(other)) && key.equals(other);
+}
+
+/** The same for all curves without a name. */
+const curveOf = (key: KeyObject) => key.asymmetricKeyDetails?.namedCurve;
 
 /** Whether the key of a certificate verifies what the private key that belongs to this one signs with an algorithm, which it can be used for. */
 export function belongsTo(key: KeyObject, certificate: X509Certificate, algorithm: string): boolean {
     let own: KeyObject;
     try {
-        own = certificate.publicKey;
+        own = checkedKey(certificate.publicKey);
     } catch {
-        // OpenSSL has read the other one
+        // OpenSSL has read the other one, and can verify with it
         return false;
     }
     if (keyProblem(algorithm, own) !== undefined) {
         return false;
     }
     if (own.asymmetricKeyType === key.asymmetricKeyType) {
-        return own.equals(key);
+        return isSameKey(own, key);
     }
     // only one of them is restricted to RSASSA-PSS
     const [numbers, others] = [own, key].map(rsa => rsaKeyIn(new Uint8Array(rsa.export({ format: "der", type: "spki" }))));
@@ -126,19 +162,20 @@ export function toSecretKey(input: SecretInput): KeyObject {
     return key;
 }
 
-/** In DER, with a modulus of 16384 bits, the most that OpenSSL verifies with, and an exponent that is as long. */
-const MAX_RSA_KEY = 5000;
+/** Cache of the keys that can be used, because exporting one to find that out takes longer than comparing it. */
+const checked = new WeakSet<KeyObject>();
 
-/** Cache of the keys that aren't too large, because exporting one to find that out takes longer than comparing it. */
-const bounded = new WeakSet<KeyObject>();
-
-/** Throws if a key is too large. Call before asking for its details: node:crypto takes more than quadratic time for a long exponent. */
-function boundedKey(key: KeyObject): KeyObject {
-    if (!bounded.has(key)) {
-        if (key.asymmetricKeyType?.startsWith("rsa") && key.export({ type: "spki", format: "der" }).length > MAX_RSA_KEY) {
-            throw new TypeError("it is too large");
+/** Throws if a public key can't be used. Call before asking for the details of one that isn't from a private key, or verifying with it. */
+export function checkedKey(key: KeyObject): KeyObject {
+    if (!checked.has(key)) {
+        const type = key.asymmetricKeyType;
+        if (type === "ec") {
+            // fails for the point at infinity, with which verify() crashes Node.js 22
+            key.export({ type: "spki", format: "der" });
+        } else if (type?.startsWith("rsa")) {
+            checkRsaKey(new Uint8Array(key.export({ type: "spki", format: "der" })));
         }
-        bounded.add(key);
+        checked.add(key);
     }
     return key;
 }

@@ -37,6 +37,9 @@ const notFound = (names: string) => `UNTRUSTED_KEY: None of the trustedCertifica
 const signer = signerCertificate;
 const all = trusts(caCertificate, otherCertificate, signer, certificateOf("ec"));
 
+/** In two ways. */
+const x509Ids = (certificate: X509Certificate) => issuerSerial(serialOf(certificate)) + digest(DIGEST.SHA256, hashOf(certificate, "sha256"));
+
 /** For the key of the tests, with a serial number of one byte. */
 const withSerial = (serialNumber: number, details: Partial<Parameters<typeof createCertificate>[0]> = {}) =>
     createCertificate({ ...issued, serialNumber, ...details });
@@ -137,6 +140,33 @@ describe("which of the trusted certificates is accepted", () => {
         ]);
         assert.equal(await signerOf(signedWithKeyInfo(issuerSerial("5")), trusts(forOther, forSigner)), forSigner.raw.toString("base64"));
         assert.equal(await signerOf(byOther, trusts(forOther, forSigner)), forOther.raw.toString("base64"));
+    });
+
+    test("the one that KeyInfo fits best, if several have the key", async () => {
+        const extensions = [["551d0e", Buffer.from("0404aabbccdd", "hex")]] as const;
+        const sameId = ski(Buffer.from("aabbccdd", "hex"));
+        const [first, second] = [5, 6].map(serialNumber => withSerial(serialNumber, { extensions }));
+        const expired = withSerial(5, { extensions, validTo: "20210101000000Z" });
+        const sha = digest(DIGEST.SHA256, hashOf(second, "sha256"));
+        for (const keyInfo of [issuerSerial("6") + sameId, sameId + sha, issuerSerial("6") + sameId + sha]) {
+            for (const trusted of [trusts(first, second), trusts(second, first)]) {
+                assert.equal(await signerOf(signedWithKeyInfo(keyInfo), trusted), second.raw.toString("base64"), keyInfo);
+            }
+        }
+        // nothing says which one it is
+        assert.equal(await signerOf(signedWithKeyInfo(sameId), trusts(first, second)), first.raw.toString("base64"));
+        await checkBoth([
+            ["only the SubjectKeyIdentifier", signedWithKeyInfo(sameId), trusts(expired, second), "valid"],
+            // the serial number can also be that of the certificate of the CA
+            [
+                "one that is valid, although an expired one fits better",
+                signedWithKeyInfo(issuerSerial("5") + sameId),
+                trusts(expired, second),
+                "valid"
+            ],
+            // KeyInfo can also identify the certificate of the CA, and in more ways
+            ["another one fits better", signedWithKeyInfo(issuerSerial("6") + x509Ids(otherCertificate)), trusts(otherCertificate, second), "valid"]
+        ]);
     });
 
     test("not one that a trusted CA has issued, because only its certificate says so", async () => {

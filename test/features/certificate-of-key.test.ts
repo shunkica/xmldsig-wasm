@@ -7,7 +7,7 @@ import * as web from "../../src/browser.ts";
 import { SIGNATURE, Signer, signXml, signXmlAsync, verifyXml } from "../../src/index.ts";
 import type { SignerOptions } from "../../src/index.ts";
 import { rsaKeyIn } from "../../src/key-value.ts";
-import { certificateWith, der, onlyForPss, pssKey, rsaKey, SM2_KEY, UNKNOWN_KEY } from "../support/certificate.ts";
+import { certificateWith, der, INFINITE_KEY, onlyForPss, pssKey, rsaKey, SM2_KEY, UNKNOWN_KEY } from "../support/certificate.ts";
 import { device } from "../support/device.ts";
 import { waysToSign } from "../support/everywhere.ts";
 import {
@@ -104,7 +104,7 @@ describe("the certificates in keyInfo", () => {
 
     test("can have keys that no signature can be made with, next to the one that signs", async () => {
         const ed25519 = generateKeyPairSync("ed25519").publicKey as KeyObject;
-        for (const key of [UNKNOWN_KEY, SM2_KEY, ed25519, rsaKey("rsa", 1024)]) {
+        for (const key of [UNKNOWN_KEY, SM2_KEY, ed25519, rsaKey("rsa", 1024), rsaKey("rsa", 5000), INFINITE_KEY]) {
             const certificate = certificateWith(key);
             for (const pem of [signerKey, ecKey]) {
                 for (const certificates of [[certificate], [certificate, other], [other, certificate]]) {

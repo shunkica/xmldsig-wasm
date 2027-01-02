@@ -399,7 +399,8 @@ Not all software accepts every valid signature. If you don't know what the recei
 - Only use RSA-PSS if you know that the receiver supports it.
 - For an EC key, include the certificate, and not only a `KeyValue`.
 - If the receiver can't find a signed element, it has to be told which attribute is the [ID](#ids). The target `"document"` needs no ID.
-- Don't put two canonicalizations with comments after each other, and only use `here()` in XPath if you know that the receiver allows it.
+- Don't put two canonicalizations after each other if both keep comments, or if the second one has `inclusiveNamespaces`.
+- In XPath, only use `here()` if you know that the receiver allows it, and don't leave out an element that has a CDATA section next to text.
 - Don't use names with characters that XML 1.0 only allows since its fifth edition, such as those beyond U+FFFF, or namespace URIs with `&` or
   with characters that a URI can't have, such as `š`.
 - Avoid [DTDs](#dtds). If you need one, write a character beyond U+FFFF in an entity as a character reference, and don't use `&#13;` there.
@@ -802,8 +803,9 @@ await init("/assets/libxml2.wasm");
 ```
 
 `init` also accepts a `URL`, a `Uint8Array`, an `ArrayBuffer` or a compiled `WebAssembly.Module`. Only the first successful call counts: once
-the module is loaded, another address does nothing. The package exports the asset as `xmldsig-wasm/libxml2.wasm`. A module of another
-version of the package is an error, so browsers must not use an old one from their cache.
+the module is loaded, another address does nothing. Calls made while it is being loaded share the result of that, even if it is an error, and
+whatever their address is. The package exports the asset as `xmldsig-wasm/libxml2.wasm`. A module of another version of the package is an
+error, so browsers must not use an old one from their cache.
 
 With a Content Security Policy, `script-src` needs `'wasm-unsafe-eval'`, and `connect-src` has to allow the address of the module.
 

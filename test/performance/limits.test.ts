@@ -125,6 +125,29 @@ describe("size of a document", () => {
     });
 });
 
+describe("size of a start tag", () => {
+    test("leaves room for an ID that signing adds, wherever the tag is", () => {
+        const references = [{ target: { localName: "a", namespaceUri: null } }];
+        const documentOf = (size: number, before: number) => `<r>${" ".repeat(before)}<a b="${"x".repeat(size - 7)}"/>${" ".repeat(20_000)}</r>`;
+        // what is read at a time is 16 KB, so the parser has more or less of what follows the tag
+        for (const before of [0, 5000, 10_000, 15_000]) {
+            for (const [size, isSigned] of [
+                [9_982_500, true],
+                [9_982_600, false],
+                [9_983_000, false]
+            ] as const) {
+                const xml = documentOf(size, before);
+                if (isSigned) {
+                    assert.equal(problemIn(verifyXml(signXml(xml, { secret, references, idAttributes }), { key: hmacKey, idAttributes })), "valid");
+                } else {
+                    const message = /^A start tag of almost 10 MB can't get an ID as well/;
+                    assert.throws(() => signXml(xml, { secret, references, idAttributes }), { name: "XmlSignatureError", message });
+                }
+            }
+        }
+    });
+});
+
 describe("numbers of references, transforms and certificates", () => {
     const xml = '<r><a Id="i0"/></r>';
     const { privateKey } = enveloped;

@@ -3,8 +3,8 @@ import type { SignatureMethod } from "./algorithms.ts";
 import { Budget } from "./budget.ts";
 import { concat, decodeBase64 } from "./bytes.ts";
 import { XmlSignatureError } from "./errors.ts";
-import type { ExternalKey as GenericExternalKey } from "./external-key.ts";
-import { CURVES } from "./key-value.ts";
+import type { ExternalKey as GenericExternalKey, NotExternal } from "./external-key.ts";
+import { checkRsaKey, CURVES } from "./key-value.ts";
 import type { PublicJwk } from "./key-value.ts";
 import type { Limits } from "./limits.ts";
 import { SIGNATURE } from "./uris.ts";
@@ -85,9 +85,9 @@ export type ExternalKey = GenericExternalKey<PublicKeyInput>;
 
 export type SigningKey =
     /** An RSA key of at least 2048 bits or an EC key, as a CryptoKey, PEM or PKCS #8 in DER. */
-    | { privateKey: CryptoKey | string | Uint8Array }
+    | ({ privateKey: CryptoKey | string | Uint8Array } & NotExternal)
     /** For HMAC. Whoever can verify the signature can also make one. */
-    | { secret: SecretInput }
+    | ({ secret: SecretInput } & NotExternal)
     | ExternalKey;
 
 const RSA = "RSASSA-PKCS1-v1_5";
@@ -242,6 +242,9 @@ export async function importAsymmetric(
     // Firefox imports a key for RSASSA-PSS like any other for RSA, and ignores what it is restricted to
     if (source instanceof Uint8Array && !isOrdinaryKey(source, format as "spki" | "pkcs8")) {
         throw unsupported();
+    }
+    if (source instanceof Uint8Array && format === "spki") {
+        checkRsaKey(source);
     }
     const usage = format === "pkcs8" ? "sign" : "verify";
     // its overloads want to know which format goes with which source

@@ -170,6 +170,8 @@ describe("unknown options", () => {
         }
         assert.ok(verifyXml(signed, { key: new KeyStore(), idAttributes }).valid);
         assert.ok((await web.verifyXml(signed, { key: new KeyStore(), idAttributes })).valid);
+        const named = Object.assign(Object.create(new KeyStore()) as KeyStore, { alias: "RSA" });
+        assert.ok(verifyXml(signed, { key: named, idAttributes }).valid);
         // of another realm, where Object.prototype is another one
         const foreign = runInNewContext("({ key, allowSHA1: true })", { key, idAttributes }) as VerifyOptions;
         assert.throws(() => verifyXml(signed, foreign), /Unknown option allowSHA1/);
@@ -177,6 +179,29 @@ describe("unknown options", () => {
             () => verifyXml(signed, Object.assign(Object.create(null) as VerifyOptions, { key, allowSHA1: true, idAttributes })),
             /Unknown option allowSHA1/
         );
+    });
+});
+
+describe("options that inherit others", () => {
+    const inheriting = (defaults: object, own: object) => Object.assign(Object.create(defaults) as object, own);
+
+    test("can't have unknown options of their own", async () => {
+        const signing = { privateKey, references, idAttributes };
+        await failsToSign(inheriting(signing, { refrences: references }), /^TypeError: Unknown option refrences: /);
+        await failsToSign(inheriting(inheriting(signing, {}), { refrences: references }), /^TypeError: Unknown option refrences: /);
+        const reference = inheriting(references[0], { digestAlgoritm: DIGEST.SHA512 });
+        await failsToSign({ ...signing, references: [reference] }, /^TypeError: Unknown option references\[0\]\.digestAlgoritm: /);
+        await failsToVerify(inheriting({ key, idAttributes }, { externalContnt: new Map() }), /^TypeError: Unknown option externalContnt: /);
+        assert.throws(
+            () => new Signer(inheriting({ privateKey }, { references }) as never),
+            /^TypeError: The option references is for one signature/
+        );
+    });
+
+    test("ignore what they inherit that isn't an option", () => {
+        const defaults = { privateKey, references, idAttributes, environment: "test" };
+        const xml = '<r Id="r"/>';
+        assert.equal(signXml(xml, inheriting(defaults, {}) as never), signXml(xml, { privateKey, references, idAttributes }));
     });
 });
 

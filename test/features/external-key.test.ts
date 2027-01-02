@@ -1,11 +1,11 @@
 // Signing with a key that only a function can use, such as one on a smart card.
 import assert from "node:assert/strict";
-import { createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
 import { SIGNATURE, Signer, signXml, signXmlAsync, signXmlStream, verifyXml, XmlParseError, XmlSignatureError } from "../../src/index.ts";
-import type { AsyncSignOptions, ExternalKey, SignatureRequest, SignatureUri } from "../../src/index.ts";
+import type { AsyncSignOptions, ExternalKey, SignatureRequest } from "../../src/index.ts";
 import { der } from "../support/certificate.ts";
 import { device, nodeName } from "../support/device.ts";
 import { pool } from "../support/everywhere.ts";
@@ -30,7 +30,7 @@ describe("signing", () => {
             ["ec", undefined, "SHA-256"],
             ["ec-p384", undefined, "SHA-384"],
             ["ec-p521", undefined, "SHA-512"]
-        ] as [string, Exclude<SignatureUri, typeof SIGNATURE.DSA_SHA1> | undefined, string][]) {
+        ] as [string, AsyncSignOptions["signatureAlgorithm"], string][]) {
             for (const dsaEncoding of ["ieee-p1363", "der"] as const) {
                 const requests: SignatureRequest[] = [];
                 const key = device(fixture(`${name}.key.pem`), dsaEncoding, requests);
@@ -234,6 +234,35 @@ describe("errors", () => {
             const inPem = "publicKey" in key ? { ...key, publicKey: pemOf(publicKey) } : key;
             await assert.rejects(web.signXml("<r/>", { ...inPem, references, idAttributes } as never), message);
         }
+    });
+
+    test("rejects what only belongs to a function next to another key", async () => {
+        const { publicKey } = device(signerKey);
+        for (const [name, key] of [
+            ["publicKey", { privateKey: signerKey, publicKey: pemOf(publicKey) }],
+            ["publicKey", { secret: Buffer.from("not much of a secret"), publicKey: pemOf(publicKey), dsaEncoding: "der" }],
+            ["dsaEncoding", { privateKey: signerKey, dsaEncoding: "der" }]
+        ] as const) {
+            const error = { name: "TypeError", message: `${name} is only for a sign function` };
+            const options = { ...key, references, idAttributes } as never;
+            assert.throws(() => signXml("<r/>", options), error);
+            await assert.rejects(pool.signXml("<r/>", options), error);
+            await assert.rejects(web.signXml("<r/>", options), error);
+        }
+    });
+
+    test("doesn't accept a whole key pair, which the compiler says too", async () => {
+        const error = new TypeError("publicKey is only for a sign function");
+        const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+        // @ts-expect-error
+        assert.throws(() => new Signer(pair), error);
+        // @ts-expect-error
+        assert.throws(() => signXml("<r/>", { ...pair, references, idAttributes }), error);
+        const ofBrowser = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+        // @ts-expect-error
+        assert.throws(() => new web.Signer(ofBrowser), error);
+        // what is undefined is missing
+        assert.ok(signXml("<r/>", { ...pair, publicKey: undefined, references, idAttributes }));
     });
 
     test("checks the algorithm and the key before the function is called", async () => {

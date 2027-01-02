@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Budget } from "../../src/budget.ts";
-import { CANONICALIZATION, signXml, verifyXml, verifyXmlStream } from "../../src/index.ts";
-import { hmacKey } from "../support/by-hand.ts";
+import { CANONICALIZATION, signXml, TRANSFORM, verifyXml, verifyXmlStream } from "../../src/index.ts";
+import { hmacKey, signatureWith } from "../support/by-hand.ts";
+import { verifyEverywhere } from "../support/everywhere.ts";
 import { outcome, secret, streamOf, idAttributes } from "../support/helpers.ts";
-import { many, manyNamespaces, referencesTo, tooComplex } from "../support/limits.ts";
+import { many, manyNamespaces, nested, referencesTo, tooComplex } from "../support/limits.ts";
 
 const elements = many(100, i => `<a Id="i${i}"/>`);
 const inherited = referencesTo(100, [CANONICALIZATION.C14N]);
@@ -44,6 +45,22 @@ describe("limit of the work for a document", () => {
                 assert.match(outcome(await verifyXmlStream(streamOf(xml, size), { key: hmacKey, idAttributes })) as string, message, String(size));
             }
         }
+    });
+
+    test("lets the content be read of each document that is valid", async () => {
+        // looking up the prefixes of an XPath around the signature takes more work than is allowed for a small document
+        const names = many(100, i => `${i === 0 ? "" : "|"}//x${i}`);
+        const filters = `<XPath xmlns="${TRANSFORM.XPATH_FILTER}" Filter="subtract">${names}</XPath>`.repeat(Math.ceil(42_000 / names.length));
+        const transforms = [`<Transform Algorithm="${TRANSFORM.XPATH_FILTER}">${filters}</Transform>`, CANONICALIZATION.EXCLUSIVE_C14N];
+        const signedWith = (content: string) => {
+            const signed = `<a Id="a">${content}</a>`;
+            return `<r>${signed}${nested(240, signatureWith({ uri: "#a", transforms, signed }))}</r>`;
+        };
+        const options = { allowXPath: true };
+        assert.match((await verifyEverywhere(signedWith("x"), options)) as string, tooComplex);
+        const content = "x".repeat(1_000_000);
+        const expected = [{ uri: "#a", names: ["r", "a"], content: `<a Id="a">${content}</a>` }];
+        assert.deepEqual(await verifyEverywhere(signedWith(content), options), expected);
     });
 
     test("counts the same work for the same document each time", t => {

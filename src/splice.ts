@@ -2,7 +2,14 @@ import { decodeUtf8, utf8 } from "./bytes.ts";
 import { XmlSignatureError } from "./errors.ts";
 import { qualifiedName } from "./parse.ts";
 import type { ElementNode } from "./parse.ts";
+import { PIECE_SIZE } from "./xml-parser.ts";
 import type { XmlParser } from "./xml-parser.ts";
+
+/**
+ * Size of a start tag that the parser accepts anywhere. libxml2 only lets 10 MB wait in its buffer, which can also have most of a piece that
+ * follows the tag, and a little of what precedes it.
+ */
+const MAX_START_TAG = 10_000_000 - PIECE_SIZE - 1000;
 
 /** Something to insert into a document. */
 interface Insertion {
@@ -24,7 +31,11 @@ export class Insertions {
 
     /** Call while the start of the element is reported. @param text attributes, with a space before each */
     addToStartTag(text: string): void {
-        this.add(this.parser.position, () => text);
+        const { position, tagPosition } = this.parser;
+        if (position - tagPosition + utf8(text).length > MAX_START_TAG) {
+            throw new XmlSignatureError("A start tag of almost 10 MB can't get an ID as well, because it would be too long to be read again");
+        }
+        this.add(position, () => text);
     }
 
     /** While the parser reports the start of the element. */

@@ -23,7 +23,13 @@ export interface ExternalKey<PublicKey> {
     dsaEncoding?: "ieee-p1363" | "der";
 }
 
-/** Throws unless exactly one of `privateKey`, `secret` and `sign` is given. */
+/** What a key that isn't an `ExternalKey` can't have. So a whole key pair isn't accepted either. */
+export interface NotExternal {
+    publicKey?: never;
+    dsaEncoding?: never;
+}
+
+/** Throws unless exactly one of `privateKey`, `secret` and `sign` is given, and the others only with `sign`. */
 export function checkSigningKey(options: {
     privateKey?: unknown;
     secret?: unknown;
@@ -37,6 +43,9 @@ export function checkSigningKey(options: {
     }
     if (sign !== undefined && (typeof sign !== "function" || publicKey === undefined)) {
         throw new TypeError("sign has to be a function, and needs the publicKey that belongs to it");
+    }
+    if (sign === undefined && (publicKey !== undefined || dsaEncoding !== undefined)) {
+        throw new TypeError(`${publicKey === undefined ? "dsaEncoding" : "publicKey"} is only for a sign function`);
     }
     if (dsaEncoding !== undefined && dsaEncoding !== "ieee-p1363" && dsaEncoding !== "der") {
         throw new TypeError('dsaEncoding has to be "ieee-p1363" or "der"');

@@ -1,4 +1,4 @@
-import { constants, createHash, privateEncrypt, sign, X509Certificate } from "node:crypto";
+import { constants, createECDH, createHash, createPrivateKey, privateEncrypt, sign, X509Certificate } from "node:crypto";
 import type { KeyObject, SignKeyObjectInput } from "node:crypto";
 
 export const der = (tag: number, ...content: Uint8Array[]): Buffer => {
@@ -193,11 +193,67 @@ export const SM2_KEY = Buffer.from(
 /** The SubjectPublicKeyInfo of a GOST R 34.10-2012 key, which OpenSSL can't read. */
 export const UNKNOWN_KEY = der(0x30, algorithm("2a85030701010101"), der(0x03, Buffer.alloc(65)));
 
-/** The SubjectPublicKeyInfo of an RSA key that nobody has the private key of. */
-export const rsaKey = (type: "rsa" | "rsa-pss", exponentSize: number): Buffer => {
+/** The SubjectPublicKeyInfo of a key for P-256 that is the point at infinity, which no private key has. */
+export const INFINITE_KEY = der(0x30, algorithm("2a8648ce3d0201", der(0x06, Buffer.from("2a8648ce3d030107", "hex"))), der(0x03, Buffer.of(0, 0)));
+
+/** P-256 with all of its parameters instead of its name. @param generator any of its points, uncompressed */
+function p256(generator: Uint8Array): Buffer {
+    const hex = (digits: string) => Buffer.from(digits, "hex");
+    const positive = (digits: string) => der(0x02, hex(`00${digits}`));
+    const one = der(0x02, Uint8Array.of(1));
+    return der(
+        0x30,
+        one,
+        algorithm("2a8648ce3d0101", positive("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")),
+        der(
+            0x30,
+            der(0x04, hex("ffffffff00000001000000000000000000000000fffffffffffffffffffffffc")),
+            der(0x04, hex("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b"))
+        ),
+        der(0x04, generator),
+        positive("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"),
+        one
+    );
+}
+
+/** The point of P-256 for a private key. */
+function pointOf(privateKey: Uint8Array): Buffer {
+    const ecdh = createECDH("prime256v1");
+    ecdh.setPrivateKey(privateKey);
+    return ecdh.getPublicKey();
+}
+
+const ONE = Buffer.alloc(32).fill(1, 31);
+
+const EC_KEY = "2a8648ce3d0201";
+
+/** The SubjectPublicKeyInfo of a key for P-256, whose parameters it has instead of the name. */
+export const withParameters = (publicKey: KeyObject): Buffer => {
+    const point = publicKey.export({ format: "der", type: "spki" }).subarray(-65);
+    return der(0x30, algorithm(EC_KEY, p256(pointOf(ONE))), der(0x03, Uint8Array.of(0), point));
+};
+
+/** A key for P-256 with another generator, which is also the public key: then the private key is 1. @returns with the SubjectPublicKeyInfo */
+export function keyWithOwnGenerator(): { publicKey: Buffer; privateKey: KeyObject } {
+    const point = pointOf(Buffer.alloc(32, 7));
+    const parameters = algorithm(EC_KEY, p256(point));
+    const bits = der(0x03, Uint8Array.of(0), point);
+    const key = der(0x04, der(0x30, der(0x02, Uint8Array.of(1)), der(0x04, ONE), der(0xa1, bits)));
+    return {
+        publicKey: der(0x30, parameters, bits),
+        privateKey: createPrivateKey({ key: der(0x30, der(0x02, Uint8Array.of(0)), parameters, key), format: "der", type: "pkcs8" })
+    };
+}
+
+/** The SubjectPublicKeyInfo of an RSA key that nobody has the private key of. The sizes are in bytes. */
+export const rsaKey = (type: "rsa" | "rsa-pss", exponentSize: number, modulusSize = 256): Buffer => {
     const integer = (size: number) => der(0x02, Buffer.alloc(size, 0x55));
     const oid = type === "rsa" ? "2a864886f70d010101" : RSASSA_PSS;
-    return der(0x30, algorithm(oid, ...(type === "rsa" ? [NULL] : [])), der(0x03, Uint8Array.of(0), der(0x30, integer(256), integer(exponentSize))));
+    return der(
+        0x30,
+        algorithm(oid, ...(type === "rsa" ? [NULL] : [])),
+        der(0x03, Uint8Array.of(0), der(0x30, integer(modulusSize), integer(exponentSize)))
+    );
 };
 
 /** The SubjectPublicKeyInfo of an RSA key, but only for RSASSA-PSS. @param parameters none to allow any hash */

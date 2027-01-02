@@ -29,7 +29,7 @@ const wrong = (name: string, expected: string) => new TypeError(`${name} has to 
 
 /**
  * Takes a key, a secret or a certificate, which `useOption` checks later. Copies bytes, without the rest of the buffer that they are in. Anything
- * else, such as a KeyObject, can't change.
+ * else, such as a KeyObject, can't change, except for the `raw` of an X509Certificate. So that isn't used after the options have been read.
  */
 export const material =
     (expected: string): Read =>
@@ -162,10 +162,21 @@ export function object(table: Readonly<Record<string, Read>>, required: readonly
     };
 }
 
-/** Also for an object of another realm, whose prototype is another one. */
+/** Whether it isn't an instance of a class, whose prototype has a constructor. So has that of any object, which is another one in each realm. */
 function isPlain(value: object): boolean {
-    const prototype = Object.getPrototypeOf(value) as object | null;
-    return prototype === null || Object.getPrototypeOf(prototype) === null;
+    let prototype = Object.getPrototypeOf(value) as object | null;
+    // limited, because those of a proxy can go on forever
+    for (let i = 0; i < 100; i++) {
+        if (prototype === null) {
+            return true;
+        }
+        const next = Object.getPrototypeOf(prototype) as object | null;
+        if (next !== null && Object.hasOwn(prototype, "constructor")) {
+            return false;
+        }
+        prototype = next;
+    }
+    return false;
 }
 
 /** One of these strings, or an object that has exactly one of the options in `kinds`. */

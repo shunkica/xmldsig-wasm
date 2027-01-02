@@ -3,7 +3,7 @@ import { Budget } from "./budget.ts";
 import type { Limits } from "./limits.ts";
 import { toError, XmlSignatureError } from "./errors.ts";
 import { KeyLookupError } from "./key-info.ts";
-import { keyReaders, keyTools } from "./keys.ts";
+import { keyReaders, keyTools, withOriginalBytes } from "./keys.ts";
 import type { KeySource } from "./keys.ts";
 import { asBuffer } from "./node-bytes.ts";
 import { nodeHash } from "./node-crypto.ts";
@@ -35,7 +35,8 @@ export type VerifyResult<Content = Buffer> =
           references: VerifiedReference<Content>[];
           /**
            * The signing certificate from KeyInfo, the trusted certificate that KeyInfo identifies or has the key of, or the one that was
-           * given as the `publicKey`. Undefined if there is none that the option `key` trusts, but only its key.
+           * given as the `publicKey`. Undefined if there is none that the option `key` trusts, but only its key. Other results can have the
+           * same object, so don't write to its `raw`.
            */
           certificate: X509Certificate | undefined;
           /** The one from KeyInfo with `acceptAnyCertificate`, otherwise undefined. **Anyone can make one with any name.** */
@@ -162,7 +163,14 @@ function accept<Content>(
     if (problem) {
         throw problem;
     }
-    return { valid: true, references, certificate, unverifiedCertificate, signatureAlgorithm: method.algorithm as SignatureUri };
+    return {
+        valid: true,
+        references,
+        certificate: certificate && withOriginalBytes(certificate),
+        // nobody else has it
+        unverifiedCertificate,
+        signatureAlgorithm: method.algorithm as SignatureUri
+    };
 }
 
 function bufferContent(readContent: DocumentVerification<Hash>["readContent"], index: number): Buffer {

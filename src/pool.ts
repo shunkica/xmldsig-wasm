@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { MessageChannel, Worker } from "node:worker_threads";
 import type { MessagePort, Transferable } from "node:worker_threads";
 import { InterruptedError, receiveBlocks, sendBlocks } from "./blocks.ts";
@@ -6,8 +7,8 @@ import { unpackError } from "./errors.ts";
 import { readKeySource } from "./key-info.ts";
 import { object, signOptions as readSignOptions, snapshotDocument, throwWhenRead, verifyOptions as readVerifyOptions } from "./snapshot.ts";
 import type { Table } from "./snapshot.ts";
-import { checkStream, toChunks } from "./stream.ts";
-import type { XmlStream } from "./stream.ts";
+import { checkStream, toChunks, WebStreamChunks } from "./stream.ts";
+import type { Chunks, XmlStream } from "./stream.ts";
 import type { SignOptions } from "./node-sign.ts";
 import type { ReferenceToRead, VerifyOptions, VerifyResult } from "./node-verify.ts";
 import { withContent } from "./verify.ts";
@@ -204,20 +205,52 @@ function transferOf(job: Job): Transferable[] {
     return "xml" in job && job.xml instanceof Uint8Array ? [job.xml.buffer as ArrayBuffer] : [];
 }
 
+/**
+ * Close a stream that is still read, but may not give another chunk. Anything else, such as a generator, is only closed once it gives one:
+ * if it has a method called destroy, that can be for something else.
+ */
+function destroyChunks(chunks: Chunks): void {
+    if (chunks instanceof Readable || chunks instanceof WebStreamChunks) {
+        try {
+            chunks.destroy();
+        } catch {
+            // of a class with its own destroy(); nobody waits for the stream any more
+        }
+    }
+}
+
 async function sendInput(task: Task, port: MessagePort): Promise<void> {
     // without a reader, the worker would only notice that at its next output, and there may be none before the end of the document
     task.reader?.once("close", () => port.close());
+    /** Only while it is read: one that is complete can still be in use, such as the file of a FileHandle. */
+    let chunks: Chunks | undefined;
+    let isClosed = false;
+    port.once("close", () => {
+        isClosed = true;
+        // it may be waiting for data that never comes
+        if (chunks) {
+            destroyChunks(chunks);
+        }
+    });
+    /** Only opens the stream once it is read: `sendBlocks` has to know the port before that, to notice if the worker ends in the meantime. */
+    async function* openLater(): AsyncGenerator<Uint8Array> {
+        chunks = toChunks(await task.xml!());
+        if (isClosed) {
+            destroyChunks(chunks);
+        }
+        try {
+            // also if it is closed, because that closes what can't be destroyed
+            yield* chunks;
+        } finally {
+            chunks = undefined;
+        }
+    }
     try {
-        await sendBlocks(openLater(task.xml!), port);
+        await sendBlocks(openLater(), port);
     } catch (error) {
         task.inputFailure = { error };
         port.close();
     }
-}
-
-/** Only opens the stream once it is read: `sendBlocks` has to know the port before that, to notice if the worker ends in the meantime. */
-async function* openLater(open: XmlStream): AsyncGenerator<Uint8Array> {
-    yield* toChunks(await open());
 }
 
 function finish({ inputFailure, resolve, reject }: Task, message: Exclude<Message, { type: "open" }>): void {

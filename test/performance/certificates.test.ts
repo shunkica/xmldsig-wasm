@@ -5,6 +5,7 @@ import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
 import { DerSequence } from "../../src/der.ts";
 import { DIGEST, NAMESPACES, SIGNATURE, signXml, Verifier } from "../../src/index.ts";
+import { keyTools } from "../../src/keys.ts";
 import { certificateBytes, createCertificate, der, rsaKey } from "../support/certificate.ts";
 import { caCertificate, enveloped, replace, signerCertificate, signerKey, verify, idAttributes } from "../support/helpers.ts";
 import { issuerSerial, signedWithKeyInfo } from "../support/key-info.ts";
@@ -88,17 +89,31 @@ describe("trusted certificates that KeyInfo identifies", () => {
     });
 
     test("doesn't compare them with all trusted ones again", context => {
-        const raw = Object.getOwnPropertyDescriptor(X509Certificate.prototype, "raw")!.get!;
-        const reads = context.mock.getter(X509Certificate.prototype, "raw", function read(this: X509Certificate) {
-            return raw.call(this);
-        });
-        const counts = [20, 100].map(count => {
+        const reads = context.mock.method(keyTools, "der");
+        const encodings = context.mock.method(X509Certificate.prototype, "toString");
+        for (const count of [20, 100]) {
             const verifier = new Verifier({ key: trustedWith(count), idAttributes });
             reads.mock.resetCalls();
-            assert.ok(verifier.verifyXml(signed).valid);
-            return reads.mock.callCount() / count;
-        });
-        assert.ok(counts[1] <= counts[0], `${counts} for each certificate`);
+            encodings.mock.resetCalls();
+            for (let i = 0; i < 3; i++) {
+                assert.ok(verifier.verifyXml(signed).valid);
+            }
+            // once for its identifiers
+            assert.equal(reads.mock.callCount(), count);
+            assert.equal(encodings.mock.callCount(), count);
+        }
+    });
+
+    test("only encodes the trusted ones once to compare them with the certificate of the signer", context => {
+        const encodings = context.mock.method(X509Certificate.prototype, "toString");
+        const xml = signXml("<r/>", enveloped);
+        const verifier = new Verifier({ key: { trustedCertificates: toPem(caCertificate, caOf(ec), signerCertificate) }, idAttributes });
+        encodings.mock.resetCalls();
+        for (let i = 0; i < 3; i++) {
+            assert.ok(verifier.verifyXml(xml).valid);
+        }
+        // and that of each result, which has one of its own
+        assert.equal(encodings.mock.callCount(), 3 + 3);
     });
 });
 

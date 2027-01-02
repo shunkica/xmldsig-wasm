@@ -6,27 +6,54 @@ import { PIECE_SIZE, XmlParser } from "./xml-parser.ts";
 
 // Documents that aren't held in memory. Only for Node.js: the browser entry has no streams.
 
-type Chunks = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+export type Chunks = AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
 
 /** Opens a UTF-8 document from the start, such as `() => createReadStream(path)`. Called once for each pass. */
 export type XmlStream = () => Chunks | Promise<Chunks>;
 
 /** Unlike a loop over it, this doesn't wait for the stream to be cancelled: a branch of tee() or clone() only is once the other one is too. */
-async function* readWebStream(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
-    let isComplete = false;
-    try {
-        yield* stream.values({ preventCancel: true });
-        isComplete = true;
-    } finally {
-        if (!isComplete) {
-            stream.cancel().catch(() => {});
+export class WebStreamChunks implements AsyncIterableIterator<Uint8Array, undefined> {
+    private readonly stream: ReadableStream<Uint8Array>;
+    private reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+
+    constructor(stream: ReadableStream<Uint8Array>) {
+        this.stream = stream;
+    }
+
+    async next(): Promise<IteratorResult<Uint8Array, undefined>> {
+        const reader = (this.reader ??= this.stream.getReader());
+        let isOpen = false;
+        try {
+            const { done, value } = await reader.read();
+            isOpen = !done;
+            return done ? { done, value: undefined } : { done, value };
+        } finally {
+            // also if the stream fails, because a loop doesn't call return() then
+            if (!isOpen) {
+                reader.releaseLock();
+            }
         }
+    }
+
+    async return(): Promise<IteratorReturnResult<undefined>> {
+        this.destroy();
+        return { done: true, value: undefined };
+    }
+
+    /** Also ends a call of next() that waits. */
+    destroy(): void {
+        (this.reader ?? this.stream).cancel().catch(() => {});
+        this.reader?.releaseLock();
+    }
+
+    [Symbol.asyncIterator](): this {
+        return this;
     }
 }
 
 export function toChunks(stream: Chunks): Chunks {
     if (stream instanceof ReadableStream) {
-        return readWebStream(stream);
+        return new WebStreamChunks(stream);
     }
     // `in` throws for a string, with an error that quotes all of it
     const object = Object(stream) as object;

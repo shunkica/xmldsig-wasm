@@ -96,7 +96,7 @@ export interface SigningOptions<Certificate> {
      * Default: RSA-SHA256, HMAC-SHA256 or ECDSA with SHA-256 (SHA-384 for a key on P-384, SHA-512 on P-521). An RSASSA-PSS key uses
      * RSA-PSS with its own hash. In the browser, an RSA or HMAC `CryptoKey` uses its own hash.
      */
-    signatureAlgorithm?: Exclude<SignatureUri, typeof SIGNATURE.DSA_SHA1>;
+    signatureAlgorithm?: Exclude<SignatureUri, typeof SIGNATURE.DSA_SHA1 | typeof SIGNATURE.ECDSA_SHA1>;
     /** How to canonicalize the SignedInfo element. For what is signed, use the `transforms` of each reference. */
     signedInfo?: {
         /** Default: exclusive C14N 1.0. */

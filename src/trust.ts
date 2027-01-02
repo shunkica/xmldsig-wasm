@@ -54,8 +54,10 @@ export interface KeyTools<Key, Certificate extends CertificateFields> {
     readonly rsaBits: (key: Key) => Answer<number | undefined>;
     /** Whether the key made the signature of the certificate. */
     readonly isSignedBy: (certificate: Certificate, key: Key) => Answer<boolean>;
-    /** Of the certificate in DER. @param name such as "SHA-256" */
-    readonly hash: (name: string, certificate: Certificate) => Answer<Uint8Array>;
+    /** A certificate in DER, which nobody else can change, unlike the `raw` of one that the caller has too. */
+    readonly der: (certificate: Certificate) => Uint8Array<ArrayBuffer>;
+    /** @param name such as "SHA-256" */
+    readonly hash: (name: string, data: Uint8Array<ArrayBuffer>) => Answer<Uint8Array>;
 }
 
 /** Read what the option `key` can have. All of them throw if it is unusable. */
@@ -392,24 +394,27 @@ function* readIdentified<Key, Certificate extends CertificateFields>(
         return { candidates: [] };
     }
     const serialNumbers = issuerSerials.map(({ serialNumber }) => shortest(serialNumber));
-    const candidates: Candidate<Key, Certificate>[] = [];
+    const candidates: (Candidate<Key, Certificate> & { readonly fits: number })[] = [];
     let problem = untrusted(`None of the trustedCertificates has the ${names} that KeyInfo identifies the certificate by`);
     for (const certificate of trusted) {
-        const { serialNumber, subjectKeyId } = idsOf(certificate);
-        const isIdentified =
-            (serialNumber !== undefined && serialNumbers.includes(serialNumber)) ||
-            (subjectKeyId !== undefined && subjectKeyIds.some(id => equalBytes(id, subjectKeyId))) ||
-            (yield* hasHash(certificate, supported, tools));
-        if (isIdentified) {
+        const { serialNumber, subjectKeyId } = idsOf(certificate, tools);
+        const fits = [
+            serialNumber !== undefined && serialNumbers.includes(serialNumber),
+            subjectKeyId !== undefined && subjectKeyIds.some(id => equalBytes(id, subjectKeyId)),
+            yield* hasHash(certificate, supported, tools)
+        ].filter(Boolean).length;
+        if (fits > 0) {
             // any number of them can have the same serial number
             budget.spend(work);
             try {
-                candidates.push({ key: yield* loadKeyOf(certificate, tools), certificate, isTrusted: true });
+                candidates.push({ key: yield* loadKeyOf(certificate, tools), certificate, isTrusted: true, fits });
             } catch (error) {
                 problem = new XmlSignatureError(`The trusted certificate has a key that isn't supported: ${toError(error).message}`);
             }
         }
     }
+    // the one that fits best is tried first: several can have the same key, and then usually also the same SubjectKeyIdentifier
+    candidates.sort((a, b) => b.fits - a.fits);
     return candidates.length === 0
         ? { candidates, problem }
         : { candidates, hint: `. KeyInfo only has the ${names} of the certificate, so it may be another one than in trustedCertificates` };
@@ -432,11 +437,11 @@ const knownIds = new WeakMap<CertificateFields, KnownIds>();
 const knownHashes = new WeakMap<CertificateFields, Map<string, Uint8Array>>();
 
 /** Empty if they can't be read. */
-function idsOf(certificate: CertificateFields): KnownIds {
+function idsOf<Key, Certificate extends CertificateFields>(certificate: Certificate, { der }: KeyTools<Key, Certificate>): KnownIds {
     let found = knownIds.get(certificate);
     if (!found) {
         try {
-            const { serialNumber, subjectKeyId } = readCertificateIds(certificate.raw);
+            const { serialNumber, subjectKeyId } = readCertificateIds(der(certificate));
             // otherwise it would keep a copy of the whole certificate
             found = { serialNumber, subjectKeyId: subjectKeyId?.slice() };
         } catch {
@@ -454,7 +459,7 @@ function* hashOf<Key, Certificate extends CertificateFields>(
 ): Steps<Uint8Array> {
     const known = knownHashes.get(certificate) ?? new Map<string, Uint8Array>();
     knownHashes.set(certificate, known);
-    const hash = known.get(name) ?? (yield* valueOf(tools.hash(name, certificate)));
+    const hash = known.get(name) ?? (yield* valueOf(tools.hash(name, tools.der(certificate))));
     known.set(name, hash);
     return hash;
 }
@@ -618,7 +623,7 @@ function* trustProblem<Key, Certificate extends CertificateFields>(
     tools: KeyTools<Key, Certificate>
 ): Steps<XmlSignatureError | undefined> {
     // the signature of a certificate that is itself trusted doesn't matter
-    if (trusted.some(({ raw }) => equalBytes(raw, certificate.raw))) {
+    if (trusted.some(other => equalBytes(tools.der(other), certificate.raw))) {
         return undefined;
     }
     const issuer = simplified(certificate.issuer);

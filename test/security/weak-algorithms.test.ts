@@ -4,7 +4,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "no
 import type { KeyObject } from "node:crypto";
 import { describe, test } from "node:test";
 import * as web from "../../src/browser.ts";
-import { DIGEST, listSignatures, SIGNATURE, signXml, signXmlAsync, verifyXml } from "../../src/index.ts";
+import { DIGEST, listSignatures, SIGNATURE, signXml, signXmlAsync, verifyXml, XmlSignatureError } from "../../src/index.ts";
 import { handMade } from "../support/by-hand.ts";
 import { createCertificate } from "../support/certificate.ts";
 import { assertInvalid, withOtherSignedInfo } from "../support/documents.ts";
@@ -55,10 +55,12 @@ describe("SHA-1", () => {
     });
 
     test("doesn't sign with ECDSA or DSA with SHA-1, which are only for verifying", async () => {
-        const options = { privateKey: ecKey, references, signatureAlgorithm: SIGNATURE.ECDSA_SHA1 };
+        // @ts-expect-error
+        assert.throws(() => signXml("<r/>", { privateKey: ecKey, references, signatureAlgorithm: SIGNATURE.ECDSA_SHA1 }), XmlSignatureError);
+        const options = { privateKey: ecKey, references, signatureAlgorithm: SIGNATURE.ECDSA_SHA1 as never };
         assert.throws(() => signXml("<r/>", options), /ecdsa-sha1 is only supported for verifying/);
         await assert.rejects(web.signXml("<r/>", options), /ecdsa-sha1 is only supported for verifying/);
-        const external = { sign: () => assert.fail("was called"), publicKey: ecCertificate, references, signatureAlgorithm: SIGNATURE.ECDSA_SHA1 };
+        const external = { ...options, privateKey: undefined as never, sign: () => assert.fail("was called"), publicKey: ecCertificate };
         await assert.rejects(signXmlAsync("<r/>", external), /ecdsa-sha1 is only supported for verifying/);
         await assert.rejects(web.signXml("<r/>", external), /ecdsa-sha1 is only supported for verifying/);
         const dsa = createPrivateKey(fixture("dsa-1024.key.pem"));
